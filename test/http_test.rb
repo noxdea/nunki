@@ -58,4 +58,82 @@ class HTTPTest < Minitest::Test
       assert_raises(Nunki::ProtocolError) { bounded.post_json({}) }
     end
   end
+
+  def test_waits_as_long_as_the_server_asks_within_a_bound
+    [["7", [7.0]], ["0", [0.25]], ["3600", []], [(Time.now + 30).httpdate, [30]]].each do |value, expected|
+      attempts = 0
+      handler = lambda do |_request|
+        attempts += 1
+        attempts == 1 ? ["429 Too Many Requests", {"Retry-After" => value}, "slow"] : ["200 OK", {}, "ok"]
+      end
+      with_server(handler) do |server|
+        delays = []
+        client = Nunki::HTTP::Client.new(endpoint: server.url, retries: 1)
+        client.define_singleton_method(:wait_retry) { |seconds, _epoch| delays << seconds }
+        if expected.empty?
+          assert_equal 3600.0, assert_raises(Nunki::RateLimited) { client.post_json({}) }.retry_after
+        else
+          assert_equal "ok", client.post_json({}).body
+        end
+        assert_equal expected.length, delays.length
+        expected.zip(delays) { |wanted, actual| assert_in_delta wanted, actual, 5 }
+      end
+    end
+  end
+
+  def test_timeout_bounds_a_response_that_keeps_arriving
+    body = lambda do |socket|
+      100.times do
+        socket.write(": keepalive\n\n")
+        sleep 0.05
+      end
+    end
+    with_server(->(_) { ["200 OK", {"Content-Type" => "text/event-stream"}, body] }) do |server|
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      assert_raises(Nunki::Timeout) { Nunki::HTTP::Client.new(endpoint: server.url).post_json({}, timeout: 0.3) }
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 3
+    end
+  end
+
+  def test_keeps_the_body_of_an_error_sent_as_an_event_stream
+    with_server(->(_) { ["400 Bad Request", {"Content-Type" => "text/event-stream"}, "data: 理由\n\n"] }) do |server|
+      error = assert_raises(Nunki::HTTPError) { Nunki::HTTP::Client.new(endpoint: server.url).post_json({}) }
+      assert_equal "data: 理由\n\n", error.body
+    end
+  end
+
+  def test_wraps_malformed_http
+    server = TCPServer.new("127.0.0.1", 0)
+    thread = Thread.new do
+      socket = server.accept
+      nil until socket.gets == "\r\n"
+      socket.read(2)
+      socket.write("garbage\r\n\r\n")
+      socket.close
+    end
+    client = Nunki::HTTP::Client.new(endpoint: "http://127.0.0.1:#{server.addr[1]}/")
+    assert_raises(Nunki::Error) { client.post_json({}) }
+  ensure
+    thread&.join(1)
+    server&.close
+  end
+
+  def test_connects_to_an_ipv6_literal
+    server = begin
+      TCPServer.new("::1", 0)
+    rescue SystemCallError, SocketError
+      skip "IPv6 loopback is unavailable"
+    end
+    thread = Thread.new do
+      socket = server.accept
+      nil until socket.gets == "\r\n"
+      socket.read(2)
+      socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+      socket.close
+    end
+    assert_equal "ok", Nunki::HTTP::Client.new(endpoint: "http://[::1]:#{server.addr[1]}/").post_json({}).body
+  ensure
+    thread&.kill
+    server&.close
+  end
 end

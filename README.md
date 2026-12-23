@@ -78,8 +78,10 @@ tool requests appear as `:tool_use` parts containing `tool_name`, `tool_input`,
 and `tool_use_id`. Send results back as `:tool_result` parts.
 
 `provider.cancel` interrupts streaming or a retry wait. HTTP 429 and 5xx
-responses are retried with exponential backoff. `dispatch:` may move blocking
-work onto an application-owned worker:
+responses are retried with exponential backoff, or after the server's
+`Retry-After` when that is longer. A `Retry-After` above 60 seconds is not
+waited for: the error is raised at once, and `RateLimited#retry_after` holds the
+value. `dispatch:` may move blocking work onto an application-owned worker:
 
 ```ruby
 provider = Nunki::Provider.build(
