@@ -115,7 +115,94 @@ class ProviderTest < Minitest::Test
     end
   end
 
+  def test_streams_non_ascii_text
+    openai = sse({choices: [{delta: {content: "こんにちは🙂"}, finish_reason: "stop"}]}, "[DONE]")
+    anthropic = sse(
+      {type: "message_start", message: {usage: {input_tokens: 1}}},
+      {type: "content_block_start", index: 0, content_block: {type: "text", text: ""}},
+      {type: "content_block_delta", index: 0, delta: {type: "text_delta", text: "こんにちは🙂"}},
+      {type: "content_block_stop", index: 0}, {type: "message_stop"}
+    )
+    {openai: openai, anthropic: anthropic}.each do |kind, body|
+      complete_with(body, kind: kind) { |response, _| assert_equal "こんにちは🙂", response.message.content[0].text }
+    end
+  end
+
+  def test_rejects_a_stream_that_ends_early
+    openai = sse(choices: [{delta: {tool_calls: [{index: 0, id: "1", function: {name: "rm", arguments: "{}"}}]}}])
+    anthropic = sse(
+      {type: "message_start", message: {usage: {input_tokens: 1}}},
+      {type: "content_block_start", index: 0, content_block: {type: "text", text: "half"}}
+    )
+    {openai: openai, anthropic: anthropic}.each do |kind, body|
+      assert_raises(Nunki::Error) { complete_with(body, kind: kind) }
+    end
+  end
+
+  def test_openai_reports_stream_errors
+    error = assert_raises(Nunki::Error) { complete_with(sse({error: {message: "overloaded"}}, "[DONE]")) }
+    assert_equal "overloaded", error.message
+  end
+
+  def test_openai_asks_for_usage_and_accepts_empty_tool_arguments
+    body = sse({choices: [{delta: {tool_calls: [{index: 0, id: "1", function: {name: "now", arguments: ""}}]},
+                           finish_reason: "tool_calls"}]})
+    complete_with(body) do |response, request|
+      assert_equal({}, response.message.content[0].tool_input)
+      assert_equal({"include_usage" => true}, request["stream_options"])
+    end
+  end
+
+  def test_anthropic_uses_cumulative_usage
+    body = sse(
+      {type: "message_start", message: {usage: {input_tokens: 10, output_tokens: 1}}},
+      {type: "message_delta", delta: {stop_reason: "end_turn"}, usage: {input_tokens: 25, output_tokens: 7}},
+      {type: "message_stop"}
+    )
+    complete_with(body, kind: :anthropic) do |response, _|
+      assert_equal [25, 7], [response.usage.input_tokens, response.usage.output_tokens]
+    end
+  end
+
+  def test_yields_parts_of_a_response_that_was_not_streamed
+    bodies = {
+      openai: {choices: [{message: {content: "ok"}, finish_reason: "stop"}]},
+      anthropic: {content: [{type: "thinking", thinking: "", signature: "s"}, {type: "text", text: "ok"}], stop_reason: "end_turn"}
+    }
+    bodies.each do |kind, body|
+      streamed = []
+      complete_with(JSON.generate(body), kind: kind, type: "application/json", stream: ->(part) { streamed << part.text }) do |response, _|
+        assert_equal ["ok"], response.message.content.map(&:text)
+      end
+      assert_equal ["ok"], streamed
+    end
+  end
+
+  def test_one_history_with_parallel_tool_results_works_with_both_providers
+    result = ->(id) { Nunki::Part.new(type: :tool_result, text: "r#{id}", tool_name: nil, tool_input: nil, tool_use_id: id) }
+    separate = %w[1 2].map { |id| Nunki::Message.new(role: :tool, content: [result.call(id)]) }
+    together = [Nunki::Message.new(role: :tool, content: %w[1 2].map(&result))]
+
+    [separate, together].each do |history|
+      complete_with(sse("[DONE]"), messages: history) do |_, request|
+        assert_equal [%w[tool 1], %w[tool 2]], request["messages"].map { |m| m.values_at("role", "tool_call_id") }
+      end
+      complete_with(sse(type: "message_stop"), kind: :anthropic, messages: history) do |_, request|
+        assert_equal ["user"], request["messages"].map { |m| m["role"] }
+        assert_equal %w[1 2], request["messages"][0]["content"].map { |part| part["tool_use_id"] }
+      end
+    end
+  end
+
   private
+
+  def complete_with(body, kind: :openai, type: "text/event-stream", messages: [nunki_message(:user, "hi")], stream: nil, **options)
+    with_server(->(_) { ["200 OK", {"Content-Type" => type}, body] }) do |server|
+      provider = Nunki::Provider.build(kind, endpoint: server.url, model: "model")
+      response = provider.complete(messages, **options, &stream)
+      yield response, JSON.parse(server.requests.pop[:body]) if block_given?
+    end
+  end
 
   def weather_tool
     Nunki::Tool.new(

@@ -16,10 +16,10 @@ module Nunki
 
       def perform_complete(prepared)
         messages, tools, system, max_tokens = prepared
-        payload = {model: @model, messages: messages.map { |message| encode_message(message) }, max_tokens: max_tokens, stream: true}
+        payload = {model: @model, messages: encode_messages(messages), max_tokens: max_tokens, stream: true}
         payload[:system] = system if system
         payload[:tools] = tools.map { |tool| encode_tool(tool) } unless tools.empty?
-        state = {parts: [], active: {}, usage: [0, 0], finish: nil}
+        state = {parts: [], active: {}, usage: [0, 0], finish: nil, done: false}
 
         result = @client.post_json(payload, headers: {
           "Accept" => "text/event-stream, application/json",
@@ -28,7 +28,8 @@ module Nunki
           next if event.data.empty?
           consume_stream(parse_event(event), state) { |part| yield part if block_given? }
         end
-        return consume_response(result.body, messages) unless result.body.empty?
+        return consume_response(result.body, messages) { |part| yield part if block_given? } unless result.body.empty?
+        raise Error, "stream ended before the response was complete" unless state[:done] || state[:finish]
 
         usage = state[:usage]
         usage[0] = Nunki.estimate_tokens(messages) if usage[0].zero?
@@ -39,7 +40,7 @@ module Nunki
       def consume_stream(message, state)
         case message["type"]
         when "message_start"
-          usage = Protocol.object(Protocol.object(message["message"], "message")["usage"], "usage")
+          usage = Protocol.object(Protocol.object(message["message"], "message").fetch("usage", {}), "usage")
           state[:usage][0] = Protocol.uint(usage.fetch("input_tokens", 0), "input tokens")
         when "content_block_start"
           start_block(message, state) { |part| yield part }
@@ -51,7 +52,10 @@ module Nunki
           delta = Protocol.object(message["delta"], "message delta")
           state[:finish] = Protocol.string(delta["stop_reason"], "stop reason") if delta["stop_reason"]
           usage = Protocol.object(message.fetch("usage", {}), "usage")
+          state[:usage][0] = Protocol.uint(usage["input_tokens"], "input tokens") if usage["input_tokens"]
           state[:usage][1] = Protocol.uint(usage["output_tokens"], "output tokens") if usage["output_tokens"]
+        when "message_stop"
+          state[:done] = true
         when "error"
           error = Protocol.object(message["error"], "error")
           raise Error, Protocol.string(error["message"], "error message")
@@ -106,19 +110,20 @@ module Nunki
 
       def consume_response(body, messages)
         value = Protocol.object(Protocol.parse(body), "response")
-        parts = Protocol.collection(value["content"], "content").map { |part| decode_part(part) }
+        parts = Protocol.collection(value["content"], "content").filter_map { |part| decode_part(part) }
         usage = Protocol.object(value.fetch("usage", {}), "usage")
         counts = [
           usage["input_tokens"] ? Protocol.uint(usage["input_tokens"], "input tokens") : Nunki.estimate_tokens(messages),
           usage["output_tokens"] ? Protocol.uint(usage["output_tokens"], "output tokens") : Nunki.estimate_tokens(parts)
         ]
+        parts.each { |part| yield part }
         response(parts, counts, value["stop_reason"])
       end
 
       def decode_part(value)
         value = Protocol.object(value, "content part")
         return text_part(Protocol.string(value["text"], "text")) if value["type"] == "text"
-        raise ProtocolError, "unsupported content type" unless value["type"] == "tool_use"
+        return unless value["type"] == "tool_use"
         tool_part(
           Protocol.string(value["name"], "tool name", empty: false),
           Protocol.object(value["input"], "tool input"),
@@ -126,8 +131,12 @@ module Nunki
         )
       end
 
-      def encode_message(message)
-        {role: message.role.to_s, content: message.content.map { |part| encode_part(part) }}
+      # The API has no tool role and wants the results of parallel calls in one user message.
+      def encode_messages(messages)
+        messages.slice_when { |a, b| a.role.to_s != "tool" || b.role.to_s != "tool" }.map do |group|
+          role = group.first.role.to_s
+          {role: role == "tool" ? "user" : role, content: group.flat_map(&:content).map { |part| encode_part(part) }}
+        end
       end
 
       def encode_part(part)

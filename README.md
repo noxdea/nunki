@@ -75,7 +75,11 @@ Supported kinds are `:openai`, `:openai_compatible`, `:local`, and
 `:anthropic`. The OpenAI-compatible local kind does not add an authorization
 header unless an API key is supplied. A completion returns `Nunki::Response`;
 tool requests appear as `:tool_use` parts containing `tool_name`, `tool_input`,
-and `tool_use_id`. Send results back as `:tool_result` parts.
+and `tool_use_id`. Send results back as `:tool_result` parts in a `:tool`
+message; parallel results may share one message or use one each.
+
+A stream that ends before the provider finished raises `Nunki::Error`, so a
+partial tool request is never returned as complete.
 
 `provider.cancel` interrupts streaming or a retry wait. HTTP 429 and 5xx
 responses are retried with exponential backoff, or after the server's

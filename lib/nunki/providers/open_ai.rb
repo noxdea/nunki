@@ -14,18 +14,21 @@ module Nunki
         messages = [Message.new(role: :system, content: [text_part(system)])] + messages if system
         payload = {
           model: @model,
-          messages: messages.map { |message| encode_message(message) },
+          messages: messages.flat_map { |message| encode_message(message) },
           max_tokens: max_tokens,
-          stream: true
+          stream: true,
+          stream_options: {include_usage: true}
         }
         payload[:tools] = tools.map { |tool| encode_tool(tool) } unless tools.empty?
 
-        state = {text: +"", tools: {}, finish: nil, usage: nil}
+        state = {text: +"", tools: {}, finish: nil, usage: nil, done: false}
         result = @client.post_json(payload, headers: {"Accept" => "text/event-stream, application/json"}) do |event|
-          next if event.data.empty? || event.data == "[DONE]"
+          next if event.data.empty?
+          next state[:done] = true if event.data == "[DONE]"
           consume_stream(parse_event(event), state) { |part| yield part if block_given? }
         end
-        return consume_response(result.body, messages) unless result.body.empty?
+        return consume_response(result.body, messages) { |part| yield part if block_given? } unless result.body.empty?
+        raise Error, "stream ended before the response was complete" unless state[:done] || state[:finish]
 
         parts = []
         parts << text_part(state[:text]) unless state[:text].empty?
@@ -39,6 +42,7 @@ module Nunki
       end
 
       def consume_stream(message, state)
+        raise_stream_error(message["error"]) if message["error"]
         usage = message["usage"]
         usage = Protocol.object(usage, "usage") if usage
         state[:usage] = [usage["prompt_tokens"], usage["completion_tokens"]].map { |v| Protocol.uint(v, "usage") } if usage
@@ -54,6 +58,11 @@ module Nunki
           end
           consume_tool_deltas(delta["tool_calls"], state) if delta["tool_calls"]
         end
+      end
+
+      def raise_stream_error(error)
+        error = error["message"] if error.is_a?(Hash)
+        raise Error, error.is_a?(String) ? error : "the provider reported an error in the stream"
       end
 
       def consume_tool_deltas(calls, state)
@@ -80,6 +89,7 @@ module Nunki
         counts = usage ? [usage["prompt_tokens"], usage["completion_tokens"]].map { |v| Protocol.uint(v, "usage") } :
           [Nunki.estimate_tokens(messages), Nunki.estimate_tokens(parts)]
         finish = choice["finish_reason"] && Protocol.string(choice["finish_reason"], "finish reason")
+        parts.each { |part| yield part }
         response(parts, counts, finish)
       end
 
@@ -100,8 +110,8 @@ module Nunki
         text = message.content.select { |part| part.type.to_s.to_sym == :text }.map(&:text).join
         results = message.content.select { |part| part.type.to_s.to_sym == :tool_result }
         if results.any?
-          raise ProtocolError, "OpenAI tool result messages must contain exactly one result" unless results.one? && text.empty?
-          return {role: "tool", tool_call_id: results.first.tool_use_id, content: results.first.text}
+          raise ProtocolError, "OpenAI tool result messages must not contain text" unless text.empty?
+          return results.map { |part| {role: "tool", tool_call_id: part.tool_use_id, content: part.text} }
         end
 
         encoded = {role: role, content: text.empty? ? nil : text}
@@ -109,7 +119,7 @@ module Nunki
         encoded[:tool_calls] = calls.map do |part|
           {id: part.tool_use_id, type: "function", function: {name: part.tool_name, arguments: JSON.generate(part.tool_input)}}
         end unless calls.empty?
-        encoded
+        [encoded]
       end
 
       def encode_tool(tool)
@@ -117,6 +127,7 @@ module Nunki
       end
 
       def parse_tool_input(json)
+        return {} if json.empty?
         Protocol.object(Protocol.parse(json, "tool input"), "tool input")
       end
     end
