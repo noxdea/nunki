@@ -50,7 +50,11 @@ module Nunki
         def close
           return if @closed
           @closed = true
-          @stdin&.close unless @stdin&.closed?
+          begin
+            @stdin&.close unless @stdin&.closed?
+          rescue SystemCallError
+            nil # The server exited with input still unsent, and its process must be collected all the same.
+          end
           stop_process
           [@stdout, @stderr].compact.each { |io| io.close unless io.closed? }
           @stderr_thread&.join(0.2)
