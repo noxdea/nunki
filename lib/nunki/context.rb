@@ -22,11 +22,21 @@ module Nunki
       messages = Protocol.collection(messages, "messages")
       validate_messages(messages)
 
-      kept = messages.dup
-      kept.shift while kept.length > 1 && estimate_tokens(kept) > max_tokens
-      raise ProtocolError, "latest message exceeds token budget" if estimate_tokens(kept) > max_tokens
+      sizes = messages.map { |message| estimate_tokens(message) }
+      total = sizes.sum
+      first = 0
+      while first < messages.length - 1 && (total > max_tokens || (first.positive? && tool_result?(messages[first])))
+        total -= sizes[first]
+        first += 1
+      end
+      raise ProtocolError, "latest message exceeds token budget" if total > max_tokens
 
-      kept.freeze
+      messages.drop(first).freeze
+    end
+
+    # Providers reject a tool result whose tool request was dropped before it.
+    def tool_result?(message)
+      message.content.any? { |part| part.type.to_s == "tool_result" }
     end
 
     def validate_messages(messages)

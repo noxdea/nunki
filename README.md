@@ -95,6 +95,7 @@ provider = Nunki::Provider.build(
 `Nunki.estimate_tokens(value)` provides a byte-based estimate.
 `Nunki.truncate(messages, max_tokens:)` drops the oldest messages while always
 retaining the newest one, or raises if that message alone exceeds the budget.
+Tool results left without the message that requested them are dropped as well.
 
 ## MCP
 

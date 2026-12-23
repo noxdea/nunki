@@ -22,4 +22,18 @@ class ContextTest < Minitest::Test
     assert_raises(ArgumentError) { Nunki::Part.new(type: :text, text: "missing fields") }
     assert_raises(ArgumentError) { text("ok").with(unknown: true) }
   end
+
+  def test_truncation_does_not_leave_a_result_without_its_request
+    call = Nunki::Part.new(type: :tool_use, text: nil, tool_name: "run", tool_input: {"a" => "b" * 200}, tool_use_id: "1")
+    result = Nunki::Part.new(type: :tool_result, text: "ok", tool_name: nil, tool_input: nil, tool_use_id: "1")
+    messages = [
+      nunki_message(:user, "go"),
+      Nunki::Message.new(role: :assistant, content: [call]),
+      Nunki::Message.new(role: :tool, content: [result]),
+      nunki_message(:user, "latest")
+    ]
+
+    assert_equal [messages.last], Nunki.truncate(messages, max_tokens: 20)
+    assert_equal messages, Nunki.truncate(messages, max_tokens: 200)
+  end
 end
