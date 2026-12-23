@@ -9,7 +9,7 @@ module Nunki
 
       private
 
-      def perform_complete(prepared)
+      def perform_complete(prepared, parameters)
         messages, tools, system, max_tokens = prepared
         messages = [Message.new(role: :system, content: [text_part(system)])] + messages if system
         payload = {
@@ -21,6 +21,7 @@ module Nunki
         }
         payload[:tools] = tools.map { |tool| encode_tool(tool) } unless tools.empty?
 
+        payload = apply_parameters(payload, parameters)
         state = {text: +"", tools: {}, finish: nil, usage: nil, done: false}
         result = @client.post_json(payload, headers: {"Accept" => "text/event-stream, application/json"}) do |event|
           next if event.data.empty?

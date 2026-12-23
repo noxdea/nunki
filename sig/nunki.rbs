@@ -68,7 +68,7 @@ module Nunki
 
   class Provider
     def self.build: (String | Symbol kind, endpoint: String, ?api_key: String?, model: String, **untyped options) -> Provider
-    def complete: (Array[Message] messages, ?tools: Array[Tool], ?system: String?, ?max_tokens: Integer) ?{ (Part) -> untyped } -> untyped
+    def complete: (Array[Message] messages, ?tools: Array[Tool], ?system: String?, ?max_tokens: Integer, ?parameters: object) ?{ (Part) -> untyped } -> untyped
     def cancel: () -> untyped
   end
 

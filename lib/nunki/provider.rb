@@ -3,6 +3,8 @@
 module Nunki
   class Provider
     HTTP_OPTIONS = %i[headers open_timeout read_timeout retries retry_base max_request_bytes max_response_bytes].freeze
+    RESERVED_PARAMETERS = %w[model messages system tools stream].freeze
+    private_constant :RESERVED_PARAMETERS
 
     def self.build(kind, endpoint:, api_key: nil, model:, **options)
       kind = kind.to_s.tr("-", "_").to_sym
@@ -28,11 +30,11 @@ module Nunki
       @call_lock = Mutex.new
     end
 
-    def complete(messages, tools: [], system: nil, max_tokens: 1024, &stream)
+    def complete(messages, tools: [], system: nil, max_tokens: 1024, parameters: {}, &stream)
       @dispatch.call do
         raise Error, "a completion is already in progress" unless @call_lock.try_lock
         begin
-          perform_complete(prepare(messages, tools, system, max_tokens), &stream)
+          perform_complete(prepare(messages, tools, system, max_tokens), validate_parameters(parameters), &stream)
         ensure
           @call_lock.unlock
         end
@@ -53,6 +55,18 @@ module Nunki
         messages = Context.truncate(messages, max_tokens: @context_limit - max_tokens)
       end
       [messages, tools, system, max_tokens]
+    end
+
+    def validate_parameters(parameters)
+      parameters = Protocol.object(parameters, "parameters").to_h { |key, value| [key.to_s, value] }
+      reserved = parameters.keys & RESERVED_PARAMETERS
+      raise ProtocolError, "parameters must not set #{reserved.join(", ")}" unless reserved.empty?
+      parameters
+    end
+
+    # A nil parameter removes the field the adapter would have sent.
+    def apply_parameters(payload, parameters)
+      payload.transform_keys(&:to_s).merge(parameters).compact
     end
 
     def validate_tools(tools)

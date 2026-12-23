@@ -14,11 +14,12 @@ module Nunki
 
       private
 
-      def perform_complete(prepared)
+      def perform_complete(prepared, parameters)
         messages, tools, system, max_tokens = prepared
         payload = {model: @model, messages: encode_messages(messages), max_tokens: max_tokens, stream: true}
         payload[:system] = system if system
         payload[:tools] = tools.map { |tool| encode_tool(tool) } unless tools.empty?
+        payload = apply_parameters(payload, parameters)
         state = {parts: [], active: {}, usage: [0, 0], finish: nil, done: false}
 
         result = @client.post_json(payload, headers: {

@@ -11,6 +11,7 @@
 - Request token usage from OpenAI-compatible streams and read cumulative Anthropic usage
 - Accept one history with parallel tool results for both providers
 - Accept OpenAI tool calls without arguments, skip unsupported blocks in Anthropic JSON responses, and yield the parts of responses that were not streamed
+- Add `parameters:` to `Provider#complete` for provider-specific request fields
 
 ## 0.1.0 - 2026-09-16
 

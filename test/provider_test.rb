@@ -194,6 +194,20 @@ class ProviderTest < Minitest::Test
     end
   end
 
+  def test_parameters_extend_and_replace_request_fields
+    parameters = {temperature: 0.2, "max_tokens" => nil, max_completion_tokens: 50}
+    complete_with(sse("[DONE]"), parameters: parameters) do |_, request|
+      assert_equal [0.2, 50], request.values_at("temperature", "max_completion_tokens")
+      refute request.key?("max_tokens")
+    end
+    complete_with(sse(type: "message_stop"), kind: :anthropic, parameters: {tool_choice: {type: "none"}}) do |_, request|
+      assert_equal({"type" => "none"}, request["tool_choice"])
+    end
+    %i[model messages system tools stream].each do |name|
+      assert_raises(Nunki::ProtocolError) { complete_with(sse("[DONE]"), parameters: {name => nil}) }
+    end
+  end
+
   private
 
   def complete_with(body, kind: :openai, type: "text/event-stream", messages: [nunki_message(:user, "hi")], stream: nil, **options)

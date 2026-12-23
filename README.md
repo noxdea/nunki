@@ -78,6 +78,21 @@ tool requests appear as `:tool_use` parts containing `tool_name`, `tool_input`,
 and `tool_use_id`. Send results back as `:tool_result` parts in a `:tool`
 message; parallel results may share one message or use one each.
 
+`parameters:` adds provider-specific request fields, or replaces those Nunki
+sends. `nil` removes a field, for example for models that need
+`max_completion_tokens`:
+
+```ruby
+provider.complete(messages, max_tokens: 4096, parameters: {
+  temperature: 0.2, max_tokens: nil, max_completion_tokens: 4096
+})
+```
+
+OpenAI-compatible requests ask for usage with `stream_options`. Pass
+`parameters: {stream_options: nil}` for a server that rejects that field; usage
+is then estimated. `model`, `messages`, `system`, `tools`, and `stream` cannot
+be set this way.
+
 A stream that ends before the provider finished raises `Nunki::Error`, so a
 partial tool request is never returned as complete.
 
