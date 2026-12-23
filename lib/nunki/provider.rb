@@ -95,6 +95,10 @@ module Nunki
       Part.new(type: :text, text: text, tool_name: nil, tool_input: nil, tool_use_id: nil)
     end
 
+    def thinking_part(text, signature = nil)
+      Part.new(type: :thinking, text: text, tool_name: nil, tool_input: nil, tool_use_id: nil, signature: signature)
+    end
+
     def tool_part(name, input, id)
       name = Protocol.string(name, "tool name", empty: false, max: 256)
       id = Protocol.string(id, "tool id", empty: false, max: 1024)

@@ -164,15 +164,54 @@ class ProviderTest < Minitest::Test
     end
   end
 
+  def test_anthropic_thinking_returns_with_the_tool_result
+    blocks = [
+      {"type" => "thinking", "thinking" => "Look it up.", "signature" => "sig=="},
+      {"type" => "redacted_thinking", "data" => "opaque"},
+      {"type" => "tool_use", "id" => "1", "name" => "weather", "input" => {"city" => "Paris"}}
+    ]
+    streamed = sse(
+      {type: "message_start", message: {usage: {input_tokens: 1}}},
+      {type: "content_block_start", index: 0, content_block: {type: "thinking", thinking: "", signature: ""}},
+      {type: "content_block_delta", index: 0, delta: {type: "thinking_delta", thinking: ""}},
+      {type: "content_block_delta", index: 0, delta: {type: "thinking_delta", thinking: "Look "}},
+      {type: "content_block_delta", index: 0, delta: {type: "thinking_delta", thinking: "it up."}},
+      {type: "content_block_delta", index: 0, delta: {type: "signature_delta", signature: "sig=="}},
+      {type: "content_block_stop", index: 0},
+      {type: "content_block_start", index: 1, content_block: {type: "redacted_thinking", data: "opaque"}},
+      {type: "content_block_delta", index: 1, delta: {type: "thinking_delta", thinking: "", estimated_tokens: 50}},
+      {type: "content_block_stop", index: 1},
+      {type: "content_block_start", index: 2, content_block: {type: "tool_use", id: "1", name: "weather", input: {}}},
+      {type: "content_block_delta", index: 2, delta: {type: "input_json_delta", partial_json: '{"city":"Paris"}'}},
+      {type: "content_block_stop", index: 2},
+      {type: "message_delta", delta: {stop_reason: "tool_use"}}, {type: "message_stop"}
+    )
+    {streamed => "text/event-stream", JSON.generate(content: blocks, stop_reason: "tool_use") => "application/json"}.each do |body, type|
+      seen = []
+      message = nil
+      complete_with(body, kind: :anthropic, type: type, stream: ->(part) { seen << part }) { |response, _| message = response.message }
+      assert_equal "Look it up.", seen.select { |part| part.type == :thinking }.map(&:text).join
+      assert_equal %i[thinking tool_use], seen.map(&:type).uniq
+
+      complete_with(sse(type: "message_stop"), kind: :anthropic, messages: [message]) do |_, request|
+        assert_equal blocks, request["messages"][0]["content"]
+      end
+      complete_with(sse("[DONE]"), messages: [message]) do |_, request|
+        assert_nil request["messages"][0]["content"]
+        assert_equal "weather", request["messages"][0]["tool_calls"][0]["function"]["name"]
+      end
+    end
+  end
+
   def test_yields_parts_of_a_response_that_was_not_streamed
     bodies = {
       openai: {choices: [{message: {content: "ok"}, finish_reason: "stop"}]},
-      anthropic: {content: [{type: "thinking", thinking: "", signature: "s"}, {type: "text", text: "ok"}], stop_reason: "end_turn"}
+      anthropic: {content: [{type: "thinking", thinking: "", signature: "s"}, {type: "server_tool_use"}, {type: "text", text: "ok"}], stop_reason: "end_turn"}
     }
     bodies.each do |kind, body|
       streamed = []
       complete_with(JSON.generate(body), kind: kind, type: "application/json", stream: ->(part) { streamed << part.text }) do |response, _|
-        assert_equal ["ok"], response.message.content.map(&:text)
+        assert_equal ["ok"], response.message.content.select { |part| part.type == :text }.map(&:text)
       end
       assert_equal ["ok"], streamed
     end

@@ -9,7 +9,7 @@ module Nunki
       when Message
         estimate_string(value.role.to_s) + estimate_tokens(value.content)
       when Part
-        estimate_string([value.type, value.text, value.tool_name, value.tool_input, value.tool_use_id].compact.join)
+        estimate_string([value.type, value.text, value.tool_name, value.tool_input, value.tool_use_id, value.signature].compact.join)
       when Array
         value.sum { |item| estimate_tokens(item) }
       else
@@ -55,6 +55,11 @@ module Nunki
       case part.type.to_s.to_sym
       when :text
         Protocol.string(part.text, "text part")
+      when :thinking
+        Protocol.string(part.text, "thinking part")
+        Protocol.string(part.signature, "thinking signature")
+      when :redacted_thinking
+        Protocol.string(part.signature, "redacted thinking")
       when :tool_use
         Protocol.string(part.tool_name, "tool name", empty: false, max: 256)
         Protocol.string(part.tool_use_id, "tool use id", empty: false, max: 1024)

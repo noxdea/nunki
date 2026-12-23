@@ -35,9 +35,10 @@ module Nunki
     attr_reader tool_name: String?
     attr_reader tool_input: object?
     attr_reader tool_use_id: String?
-    def self.new: (String | Symbol, String?, String?, object?, String?) -> Part
-                | (type: String | Symbol, text: String?, tool_name: String?, tool_input: object?, tool_use_id: String?) -> Part
-    def with: (?type: String | Symbol, ?text: String?, ?tool_name: String?, ?tool_input: object?, ?tool_use_id: String?) -> Part
+    attr_reader signature: String?
+    def self.new: (String | Symbol, String?, String?, object?, String?, ?String?) -> Part
+                | (type: String | Symbol, text: String?, tool_name: String?, tool_input: object?, tool_use_id: String?, ?signature: String?) -> Part
+    def with: (?type: String | Symbol, ?text: String?, ?tool_name: String?, ?tool_input: object?, ?tool_use_id: String?, ?signature: String?) -> Part
   end
   class Tool
     attr_reader name: String

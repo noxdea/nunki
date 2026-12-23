@@ -78,6 +78,13 @@ tool requests appear as `:tool_use` parts containing `tool_name`, `tool_input`,
 and `tool_use_id`. Send results back as `:tool_result` parts in a `:tool`
 message; parallel results may share one message or use one each.
 
+Anthropic models that think return `:thinking` parts, and sometimes
+`:redacted_thinking` parts, ahead of the text and tool requests. Append
+`response.message` to the history unchanged, and Nunki sends their `signature`
+back, so the model keeps its reasoning while you return tool results. The block
+receives thinking text as `:thinking` parts too, so check `part.type` before you
+print. OpenAI-compatible providers ignore these parts.
+
 `parameters:` adds provider-specific request fields, or replaces those Nunki
 sends. `nil` removes a field, for example for models that need
 `max_completion_tokens`:

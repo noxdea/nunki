@@ -71,6 +71,10 @@ module Nunki
           text = Protocol.string(block.fetch("text", ""), "text")
           state[:active][index] = {type: :text, text: +text}
           yield text_part(text) unless text.empty?
+        when "thinking"
+          state[:active][index] = {type: :thinking, text: +"", signature: +""}
+        when "redacted_thinking"
+          state[:active][index] = {type: :redacted_thinking, part: decode_part(block)}
         when "tool_use"
           state[:active][index] = {
             type: :tool_use,
@@ -90,6 +94,12 @@ module Nunki
           text = Protocol.string(delta["text"], "text delta")
           block[:text] << text
           yield text_part(text)
+        elsif delta["type"] == "thinking_delta" && block[:type] == :thinking
+          text = Protocol.string(delta["thinking"], "thinking delta")
+          block[:text] << text
+          yield thinking_part(text) unless text.empty?
+        elsif delta["type"] == "signature_delta" && block[:type] == :thinking
+          block[:signature] << Protocol.string(delta["signature"], "signature delta")
         elsif delta["type"] == "input_json_delta"
           block[:json] << Protocol.string(delta["partial_json"], "tool input delta")
         end
@@ -98,8 +108,13 @@ module Nunki
       def finish_block(message, state)
         block = state[:active].delete(Protocol.uint(message["index"], "content index"))
         return unless block
-        if block[:type] == :text
+        case block[:type]
+        when :text
           state[:parts] << text_part(block[:text]) unless block[:text].empty?
+        when :thinking
+          state[:parts] << thinking_part(block[:text], block[:signature])
+        when :redacted_thinking
+          state[:parts] << block[:part]
         else
           input = block[:json].empty? ? Protocol.object(block[:input], "tool input") :
             Protocol.object(Protocol.parse(block[:json], "tool input"), "tool input")
@@ -117,19 +132,26 @@ module Nunki
           usage["input_tokens"] ? Protocol.uint(usage["input_tokens"], "input tokens") : Nunki.estimate_tokens(messages),
           usage["output_tokens"] ? Protocol.uint(usage["output_tokens"], "output tokens") : Nunki.estimate_tokens(parts)
         ]
-        parts.each { |part| yield part }
+        parts.each { |part| yield part unless part.type == :redacted_thinking || (part.type == :thinking && part.text.empty?) }
         response(parts, counts, value["stop_reason"])
       end
 
       def decode_part(value)
         value = Protocol.object(value, "content part")
-        return text_part(Protocol.string(value["text"], "text")) if value["type"] == "text"
-        return unless value["type"] == "tool_use"
-        tool_part(
-          Protocol.string(value["name"], "tool name", empty: false),
-          Protocol.object(value["input"], "tool input"),
-          Protocol.string(value["id"], "tool id", empty: false)
-        )
+        case value["type"]
+        when "text"
+          text_part(Protocol.string(value["text"], "text"))
+        when "thinking"
+          thinking_part(Protocol.string(value["thinking"], "thinking"), Protocol.string(value["signature"], "signature"))
+        when "redacted_thinking"
+          thinking_part(nil, Protocol.string(value["data"], "redacted thinking")).with(type: :redacted_thinking)
+        when "tool_use"
+          tool_part(
+            Protocol.string(value["name"], "tool name", empty: false),
+            Protocol.object(value["input"], "tool input"),
+            Protocol.string(value["id"], "tool id", empty: false)
+          )
+        end
       end
 
       # The API has no tool role and wants the results of parallel calls in one user message.
@@ -143,6 +165,8 @@ module Nunki
       def encode_part(part)
         case part.type.to_s.to_sym
         when :text then {type: "text", text: part.text}
+        when :thinking then {type: "thinking", thinking: part.text, signature: part.signature}
+        when :redacted_thinking then {type: "redacted_thinking", data: part.signature}
         when :tool_use then {type: "tool_use", id: part.tool_use_id, name: part.tool_name, input: part.tool_input}
         when :tool_result then {type: "tool_result", tool_use_id: part.tool_use_id, content: part.text}
         else raise ProtocolError, "unsupported part type: #{part.type}"

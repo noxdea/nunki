@@ -11,6 +11,8 @@
 - Request token usage from OpenAI-compatible streams and read cumulative Anthropic usage
 - Accept one history with parallel tool results for both providers
 - Accept OpenAI tool calls without arguments, skip unsupported blocks in Anthropic JSON responses, and yield the parts of responses that were not streamed
+- Return Anthropic thinking as `:thinking` and `:redacted_thinking` parts with a `signature`, and send it back with
+  tool results. Thinking blocks were dropped, so a model lost its reasoning after each tool call
 - Add `parameters:` to `Provider#complete` for provider-specific request fields
 - Start a new MCP session and repeat the request once when the server ended the old one
 - Read non-ASCII MCP messages over stdio, and answer server requests that reuse a client request id

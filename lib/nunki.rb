@@ -30,17 +30,24 @@ module Nunki
   module Value
     module_function
 
-    def define(*members)
-      return Data.define(*members) if defined?(Data) && Data.respond_to?(:define)
+    # Members named in defaults follow the others, and callers may leave them out.
+    def define(*members, **defaults)
+      if defined?(Data) && Data.respond_to?(:define)
+        return Data.define(*members, *defaults.keys) do
+          define_method(:initialize) { |**keywords| super(**defaults, **keywords) } unless defaults.empty?
+        end
+      end
 
-      Struct.new(*members) do
-        members.each { |member| undef_method("#{member}=") }
+      Struct.new(*members, *defaults.keys) do
+        self.members.each { |member| undef_method("#{member}=") }
 
         define_method(:initialize) do |*values, **keywords|
           if keywords.empty?
+            values += defaults.values.last([self.class.members.length - values.length, 0].max)
             raise ArgumentError, "wrong number of arguments" unless values.length == self.class.members.length
             super(*values)
           else
+            keywords = defaults.merge(keywords)
             raise ArgumentError, "cannot mix positional and keyword arguments" unless values.empty?
 
             missing = self.class.members - keywords.keys
@@ -64,7 +71,7 @@ module Nunki
   end
 
   Message = Value.define(:role, :content)
-  Part = Value.define(:type, :text, :tool_name, :tool_input, :tool_use_id)
+  Part = Value.define(:type, :text, :tool_name, :tool_input, :tool_use_id, signature: nil)
   Tool = Value.define(:name, :description, :input_schema)
   Usage = Value.define(:input_tokens, :output_tokens)
   Response = Value.define(:message, :usage, :finish_reason)
