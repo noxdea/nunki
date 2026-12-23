@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-24
 
 - Read SSE streams split inside a multibyte character, and accept CR line endings and a byte order mark
 - Wait for `Retry-After` before retrying, and fail at once when it asks for more than 60 seconds
