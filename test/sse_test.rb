@@ -20,4 +20,16 @@ class SSETest < Minitest::Test
 
     assert_raises(Nunki::ProtocolError) { parser.feed("data: too large") }
   end
+
+  def test_split_points_and_line_endings_do_not_change_events
+    source = "\uFEFFevent: 日\r\ndata: こんにちは🙂\r\n\r\ndata: a\rdata: b\r\r: ping\ndata: c\n\n"
+    expected = [["日", "こんにちは🙂"], [nil, "a\nb"], [nil, "c"]]
+
+    [[source], source.b.each_char.to_a, source.b.scan(/.{1,7}/mn)].each do |chunks|
+      parser = Nunki::SSE::Parser.new
+      events = chunks.flat_map { |chunk| parser.feed(chunk) } + parser.finish
+      assert_equal expected, events.map { |event| [event.event, event.data] }
+      assert(events.all? { |event| event.data.encoding == Encoding::UTF_8 })
+    end
+  end
 end
