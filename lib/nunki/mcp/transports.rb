@@ -163,6 +163,7 @@ module Nunki
           @client = Nunki::HTTP::Client.new(endpoint: url, headers: headers, **options)
           @session_id = nil
           @protocol_version = nil
+          @parameter_paths = {}
         end
 
         def protocol_version=(version)
@@ -170,23 +171,27 @@ module Nunki
         end
 
         def request(message, timeout:)
-          response = @client.post_json(message, headers: request_headers, timeout: timeout) do |event, response_headers|
-            @session_id ||= response_headers["mcp-session-id"]
+          response = @client.post_json(message, headers: request_headers(message), timeout: timeout) do |event, response_headers|
+            remember_session(response_headers)
             # A server may keep the stream open after its response.
             matched = receive(parse_message(event.data), message["id"])
-            return matched if matched
+            return remember_tools(message, matched) if matched
           end
-          @session_id ||= response.headers["mcp-session-id"]
-          receive(parse_message(response.body), message["id"]) ||
+          remember_session(response.headers)
+          matched = receive(parse_message(response.body), message["id"]) ||
             raise(ProtocolError, "MCP HTTP response did not contain the request id")
+          remember_tools(message, matched)
         rescue HTTPError => error
+          reply = stateless? && error_reply(error.body)
+          return reply.merge("id" => message["id"]) if reply
           raise unless error.status == 404 && @session_id
           @session_id = @protocol_version = nil
           raise SessionExpired.new(error.status, error.body)
         end
 
         def notify(message)
-          @client.post_json(message, headers: request_headers)
+          # Without a session, closing the connection cancels a request.
+          @client.post_json(message, headers: request_headers) unless stateless?
           nil
         end
 
@@ -203,11 +208,47 @@ module Nunki
 
         private
 
-        def request_headers
+        def stateless? = @protocol_version == STATELESS_VERSION
+
+        def request_headers(message = nil)
           headers = {"Accept" => "application/json, text/event-stream"}
           headers["MCP-Session-Id"] = @session_id if @session_id
           headers["MCP-Protocol-Version"] = @protocol_version if @protocol_version
-          headers
+          stateless? && message ? headers.merge(routing_headers(message)) : headers
+        end
+
+        def routing_headers(message)
+          headers = {"Mcp-Method" => message["method"]}
+          name, uri, arguments = message["params"].values_at(:name, :uri, :arguments)
+          headers["Mcp-Name"] = ParameterHeaders.encode(name || uri) if name || uri
+          return headers unless message["method"] == "tools/call"
+
+          headers.merge(ParameterHeaders.headers(@parameter_paths.fetch(name, {}), arguments))
+        end
+
+        def remember_session(headers)
+          @session_id ||= headers["mcp-session-id"] unless stateless?
+        end
+
+        # Learns which arguments become headers, and leaves out tools with invalid rules.
+        def remember_tools(request, response)
+          tools = response.dig("result", "tools") if stateless? && request["method"] == "tools/list" && response["result"].is_a?(Hash)
+          return response unless tools.is_a?(Array)
+
+          known = tools.select { |tool| tool.is_a?(Hash) && tool["inputSchema"].is_a?(Hash) }
+            .to_h { |tool| [tool["name"], ParameterHeaders.paths(tool["inputSchema"])] }
+          # A listing without a cursor starts over.
+          @parameter_paths = (request["params"].key?(:cursor) ? @parameter_paths : {}).merge(known.compact)
+          valid = tools.reject { |tool| tool.is_a?(Hash) && known.key?(tool["name"]) && known[tool["name"]].nil? }
+          response.merge("result" => response["result"].merge("tools" => valid))
+        end
+
+        # Servers without sessions explain a refused request with a JSON-RPC error in the body.
+        def error_reply(body)
+          message = parse_message(body.to_s)
+          message if message && message["jsonrpc"] == "2.0" && message["error"]
+        rescue ProtocolError
+          nil
         end
 
         def parse_message(source)

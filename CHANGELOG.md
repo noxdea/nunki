@@ -14,6 +14,8 @@
 - Return Anthropic thinking as `:thinking` and `:redacted_thinking` parts with a `signature`, and send it back with
   tool results. Thinking blocks were dropped, so a model lost its reasoning after each tool call
 - Add `parameters:` to `Provider#complete` for provider-specific request fields
+- Connect to MCP servers that speak 2026-07-28, which has no sessions, and to servers that answer with 2025-06-18,
+  2025-03-26, or 2024-11-05. `Client#protocol_version` returns the version in use
 - Start a new MCP session and repeat the request once when the server ended the old one
 - Read non-ASCII MCP messages over stdio, and answer server requests that reuse a client request id
 - Return an MCP HTTP response without waiting for its stream to close

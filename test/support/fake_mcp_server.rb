@@ -8,15 +8,27 @@ def result(id, value)
   puts JSON.generate(jsonrpc: "2.0", id: id, result: value)
 end
 
+VERSION = ENV.fetch("NUNKI_FAKE_VERSION", "2025-11-25")
+STATELESS = VERSION == "2026-07-28"
+
 while (line = gets)
   message = JSON.parse(line)
   id = message["id"]
+  if STATELESS && id && (message["method"] == "initialize" || message.dig("params", "_meta", "io.modelcontextprotocol/protocolVersion") != VERSION)
+    puts JSON.generate(jsonrpc: "2.0", id: id, error: {code: -32_602, message: "Supported versions: #{VERSION}"})
+    next
+  end
   case message["method"]
   when "initialize"
     result(id, {
-      protocolVersion: "2025-11-25",
+      protocolVersion: VERSION,
       capabilities: {tools: {}, resources: {}, prompts: {}},
       serverInfo: {name: "fake", version: "1"}
+    })
+  when "server/discover"
+    result(id, {
+      resultType: "complete", supportedVersions: [VERSION], capabilities: {tools: {}},
+      _meta: {"io.modelcontextprotocol/serverInfo": {name: "fake", version: "1"}}
     })
   when "notifications/initialized", "notifications/cancelled"
     nil

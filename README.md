@@ -30,7 +30,7 @@ leaving prompts, UI, context selection, and edits to the host application.
 
 - Streaming OpenAI-compatible and Anthropic provider clients
 - Structured tool calls, usage data, cancellation, and bounded retries
-- MCP 2025-11-25 clients over stdio and Streamable HTTP
+- MCP clients for 2026-07-28 and earlier versions over stdio and Streamable HTTP
 - Tools, resources, prompts, pagination, and request timeouts
 - Provider-neutral messages plus token estimation and context truncation
 - Explicit endpoints, limits, and credential handling
@@ -125,9 +125,11 @@ Tool results left without the message that requested them are dropped as well.
 
 ## MCP
 
-Nunki implements MCP 2025-11-25 over newline-delimited stdio and Streamable
-HTTP. Both transports support tools, resources, prompts, pagination, request
-timeouts, and protocol errors.
+Nunki implements MCP over newline-delimited stdio and Streamable HTTP. Both
+transports support tools, resources, prompts, pagination, request timeouts, and
+protocol errors. `start` finds the version that the server speaks, and
+`client.protocol_version` returns it: 2025-11-25, 2025-06-18, 2025-03-26, or
+2024-11-05 with a session, or 2026-07-28 without one.
 
 ```ruby
 client = Nunki::MCP::Client.stdio(command: ["my-mcp-server"])
@@ -151,6 +153,11 @@ repeats the request once.
 `timeout:` bounds each request from the first byte written to the complete
 response. A stdio server that stops reading its input for that long is
 terminated, because part of a message may already be in the pipe.
+
+With 2026-07-28 over HTTP, tool arguments that the server marks with
+`x-mcp-header` are also sent as HTTP headers, where proxies can read them.
+`tools` leaves out tools whose marks break the rules of the specification. A
+result that asks for user input raises `Nunki::ProtocolError`.
 
 ## Limits and security
 

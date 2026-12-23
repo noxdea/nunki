@@ -111,6 +111,8 @@ module Nunki
 
   module MCP
     PROTOCOL_VERSION: String
+    SESSION_VERSIONS: Array[String]
+    STATELESS_VERSION: String
     class RemoteError < Error
       attr_reader code: Integer
       attr_reader data: json
@@ -120,6 +122,7 @@ module Nunki
     class Client
       attr_reader capabilities: object
       attr_reader server_info: object
+      attr_reader protocol_version: String?
       def self.stdio: (command: Array[String], ?env: Hash[String, String], ?timeout: Numeric, ?dispatch: untyped) -> Client
       def self.http: (url: String, ?headers: Hash[String, String], ?timeout: Numeric, ?dispatch: untyped, **untyped options) -> Client
       def start: () -> untyped

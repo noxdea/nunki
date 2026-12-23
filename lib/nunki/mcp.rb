@@ -3,6 +3,13 @@
 module Nunki
   module MCP
     PROTOCOL_VERSION = "2025-11-25"
+    # Versions that open a session with initialize.
+    SESSION_VERSIONS = [PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05"].freeze
+    # The version that has no session: each request names its version and client.
+    STATELESS_VERSION = "2026-07-28"
+    HEADER_MISMATCH = -32_020
+    UNSUPPORTED_VERSION = -32_022
+    private_constant :HEADER_MISMATCH, :UNSUPPORTED_VERSION
 
     class RemoteError < Error
       attr_reader :code, :data
@@ -33,7 +40,7 @@ module Nunki
         new(Transports::HTTP.new(url: url, headers: headers, **options), timeout: timeout, dispatch: dispatch)
       end
 
-      attr_reader :capabilities, :server_info
+      attr_reader :capabilities, :server_info, :protocol_version
 
       def initialize(transport, timeout:, dispatch:)
         @transport = transport
@@ -73,7 +80,14 @@ module Nunki
         schedule do
           name = Protocol.string(name, "tool name", empty: false, max: 256)
           arguments = Protocol.object(arguments, "tool arguments")
-          result = request_now("tools/call", {name: name, arguments: arguments})
+          result = begin
+            request_now("tools/call", {name: name, arguments: arguments})
+          rescue RemoteError => error
+            raise unless error.code == HEADER_MISMATCH
+            # The headers follow the tool's schema, which was never listed or has changed.
+            list_all("tools/list", "tools", :tools)
+            request_now("tools/call", {name: name, arguments: arguments})
+          end
           validate_result_collection(result, "content")
         end
       end
@@ -147,26 +161,54 @@ module Nunki
         end
       end
 
+      # Tries initialize first, because every server before 2026-07-28 needs it and some
+      # ignore anything sent earlier. Servers without sessions refuse it at once.
       def open_session
+        initialize_session
+      rescue RemoteError, HTTPError => error
+        raise if error.is_a?(HTTPError) && ![400, 404, 405].include?(error.status)
+        discover || raise
+      end
+
+      def initialize_session
         result = exchange("initialize", {
           protocolVersion: PROTOCOL_VERSION,
           capabilities: {},
           clientInfo: {name: "nunki", version: VERSION}
         })
-        validate_initialization(result)
-        @transport.protocol_version = PROTOCOL_VERSION
+        version = Protocol.string(result["protocolVersion"], "protocol version", empty: false, max: 64)
+        raise ProtocolError, "unsupported MCP protocol version: #{version}" unless SESSION_VERSIONS.include?(version)
+        remember_server(result, version, result.fetch("serverInfo", {}))
         @transport.notify(notification("notifications/initialized"))
         result
       end
 
+      # Returns nil when the server does not know this method either.
+      def discover
+        @protocol_version = @transport.protocol_version = STATELESS_VERSION
+        result = exchange("server/discover", {})
+        supported = Protocol.collection(result["supportedVersions"], "supported versions")
+        raise ProtocolError, "unsupported MCP protocol versions: #{supported.join(", ")}" unless supported.include?(STATELESS_VERSION)
+        info = Protocol.object(result.fetch("_meta", {}), "result metadata").fetch("io.modelcontextprotocol/serverInfo", {})
+        remember_server(result, STATELESS_VERSION, info)
+        result.merge("protocolVersion" => STATELESS_VERSION, "serverInfo" => @server_info).freeze
+      rescue RemoteError, HTTPError => error
+        raise if error.is_a?(RemoteError) && error.code == UNSUPPORTED_VERSION
+        @protocol_version = @transport.protocol_version = nil
+      end
+
       def exchange(method, params)
         request_id = @sequence += 1
+        params = params.merge("_meta" => request_metadata) if stateless?
         message = {"jsonrpc" => "2.0", "id" => request_id, "method" => method, "params" => params}
         response = Protocol.object(@transport.request(message, timeout: @timeout), "JSON-RPC response")
         raise ProtocolError, "invalid JSON-RPC version" unless response["jsonrpc"] == "2.0"
         raise ProtocolError, "mismatched JSON-RPC response id" unless response["id"] == request_id
         raise_remote(response["error"]) if response["error"]
-        Protocol.deep_freeze(Protocol.object(response["result"], "JSON-RPC result").dup)
+        result = Protocol.object(response["result"], "JSON-RPC result")
+        type = result.fetch("resultType", "complete")
+        raise ProtocolError, "unsupported MCP result type: #{type}" if stateless? && type != "complete"
+        Protocol.deep_freeze(result.dup)
       rescue Timeout
         unless method == "initialize"
           begin
@@ -178,11 +220,20 @@ module Nunki
         raise
       end
 
-      def validate_initialization(result)
-        version = Protocol.string(result["protocolVersion"], "protocol version", empty: false, max: 64)
-        raise ProtocolError, "unsupported MCP protocol version: #{version}" unless version == PROTOCOL_VERSION
+      def stateless? = @protocol_version == STATELESS_VERSION
+
+      def request_metadata
+        {
+          "io.modelcontextprotocol/protocolVersion" => STATELESS_VERSION,
+          "io.modelcontextprotocol/clientInfo" => {name: "nunki", version: VERSION},
+          "io.modelcontextprotocol/clientCapabilities" => {}
+        }
+      end
+
+      def remember_server(result, version, info)
         @capabilities = Protocol.deep_freeze(Protocol.object(result["capabilities"], "server capabilities").dup)
-        @server_info = Protocol.deep_freeze(Protocol.object(result.fetch("serverInfo", {}), "server info").dup)
+        @server_info = Protocol.deep_freeze(Protocol.object(info, "server info").dup)
+        @protocol_version = @transport.protocol_version = version
       end
 
       def list_all(method, key, capability)
@@ -238,4 +289,5 @@ module Nunki
   end
 end
 
+require_relative "mcp/parameter_headers"
 require_relative "mcp/transports"
