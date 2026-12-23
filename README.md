@@ -138,6 +138,12 @@ client.close
 
 `close` closes a stdio server's input, waits briefly, then uses TERM and KILL if
 needed. HTTP sessions are ended with DELETE when the server issued a session ID.
+When a server ends the session first, the client initializes a new one and
+repeats the request once.
+
+`timeout:` bounds each request from the first byte written to the complete
+response. A stdio server that stops reading its input for that long is
+terminated, because part of a message may already be in the pipe.
 
 ## Limits and security
 

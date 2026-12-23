@@ -1,19 +1,23 @@
 # frozen_string_literal: true
 
 require "open3"
+require "timeout"
 
 module Nunki
   module MCP
     module Transports
       class Stdio
         MAX_MESSAGE_BYTES = 4_194_304
+        DEFAULT_WRITE_TIMEOUT = 30
+        private_constant :DEFAULT_WRITE_TIMEOUT
 
         def initialize(command:, env: {})
           @command = validate_command(command)
           @env = validate_env(env)
           @request_lock = Mutex.new
           @write_lock = Mutex.new
-          @buffer = +""
+          @buffer = "".b
+          @write_timeout = DEFAULT_WRITE_TIMEOUT
           @closed = false
         end
 
@@ -22,12 +26,17 @@ module Nunki
         def request(message, timeout:)
           @request_lock.synchronize do
             ensure_open
-            write(message)
+            @write_timeout = timeout
             deadline = monotonic + timeout
+            write(message)
             loop do
               response = read_message(deadline)
-              return response if response["id"] == message["id"]
-              reply_to_server(response) if response["method"] && response.key?("id")
+              # Each side numbers its own requests, so a server request may reuse our id.
+              if response["method"]
+                reply_to_server(response) if response.key?("id")
+              elsif response["id"] == message["id"]
+                return response
+              end
             end
           end
         end
@@ -70,15 +79,24 @@ module Nunki
           source = JSON.generate(Protocol.json(message))
           raise ProtocolError, "MCP message exceeds #{MAX_MESSAGE_BYTES} bytes" if source.bytesize > MAX_MESSAGE_BYTES
           @write_lock.synchronize do
-            @stdin.write(source, "\n")
-            @stdin.flush
+            ::Timeout.timeout(@write_timeout) do
+              @stdin.write(source, "\n")
+              @stdin.flush
+            end
           end
+        rescue ::Timeout::Error
+          # Part of the message may be in the pipe, so no other message can follow it.
+          close
+          raise Timeout, "MCP server stopped reading its input"
+        rescue IOError, SystemCallError => error
+          raise Error, "failed to write to MCP server: #{error.message}"
         end
 
         def read_message(deadline)
           loop do
             if (newline = @buffer.index("\n"))
               source = @buffer.slice!(0, newline + 1).delete_suffix("\n").delete_suffix("\r")
+              source.force_encoding(Encoding::UTF_8)
               next if source.empty?
               return Protocol.object(Protocol.parse(source, "MCP message"), "MCP message")
             end
@@ -148,17 +166,19 @@ module Nunki
         end
 
         def request(message, timeout:)
-          matched = nil
-          response = @client.post_json(message, headers: request_headers) do |event, response_headers|
+          response = @client.post_json(message, headers: request_headers, timeout: timeout) do |event, response_headers|
             @session_id ||= response_headers["mcp-session-id"]
-            matched ||= receive(parse_message(event.data), message["id"])
+            # A server may keep the stream open after its response.
+            matched = receive(parse_message(event.data), message["id"])
+            return matched if matched
           end
           @session_id ||= response.headers["mcp-session-id"]
-          matched ||= receive(parse_message(response.body), message["id"]) unless response.body.empty?
-          matched ||
+          receive(parse_message(response.body), message["id"]) ||
             raise(ProtocolError, "MCP HTTP response did not contain the request id")
-        rescue Nunki::Timeout
-          raise
+        rescue HTTPError => error
+          raise unless error.status == 404 && @session_id
+          @session_id = @protocol_version = nil
+          raise SessionExpired.new(error.status, error.body)
         end
 
         def notify(message)
@@ -170,7 +190,7 @@ module Nunki
           begin
             @client.delete(headers: request_headers) if @session_id
           rescue HTTPError => error
-            raise unless error.status == 405
+            raise unless [404, 405].include?(error.status)
           ensure
             @client.cancel
           end

@@ -12,6 +12,11 @@
 - Accept one history with parallel tool results for both providers
 - Accept OpenAI tool calls without arguments, skip unsupported blocks in Anthropic JSON responses, and yield the parts of responses that were not streamed
 - Add `parameters:` to `Provider#complete` for provider-specific request fields
+- Start a new MCP session and repeat the request once when the server ended the old one
+- Read non-ASCII MCP messages over stdio, and answer server requests that reuse a client request id
+- Return an MCP HTTP response without waiting for its stream to close
+- Apply MCP timeouts to whole HTTP requests and to stdio writes, and raise `Nunki::Error` when a server closes its input
+- Accept 404 when closing an MCP session
 
 ## 0.1.0 - 2026-09-16
 

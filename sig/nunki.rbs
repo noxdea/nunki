@@ -114,6 +114,8 @@ module Nunki
       attr_reader code: Integer
       attr_reader data: json
     end
+    class SessionExpired < HTTPError
+    end
     class Client
       attr_reader capabilities: object
       attr_reader server_info: object

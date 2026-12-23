@@ -14,6 +14,9 @@ module Nunki
       end
     end
 
+    # The server ended the session. Client starts a new one and repeats the request once.
+    class SessionExpired < HTTPError; end
+
     class Client
       def self.stdio(command:, env: {}, **options)
         timeout = options.delete(:timeout) || 30
@@ -49,14 +52,7 @@ module Nunki
         @dispatch.call do
           begin_start
           begin
-            result = request_now("initialize", {
-              protocolVersion: PROTOCOL_VERSION,
-              capabilities: {},
-              clientInfo: {name: "nunki", version: VERSION}
-            }, initializing: true)
-            validate_initialization(result)
-            @transport.protocol_version = PROTOCOL_VERSION
-            @transport.notify(notification("notifications/initialized"))
+            result = @request_lock.synchronize { open_session }
             @state_lock.synchronize do
               raise Error, "MCP client was closed during initialization" unless @state == :starting
               @state = :started
@@ -142,19 +138,37 @@ module Nunki
         @state_lock.synchronize { @state = :closed }
       end
 
-      def request_now(method, params, initializing: false)
-        request_id = nil
+      def request_now(method, params)
         @request_lock.synchronize do
-          request_id = @sequence += 1
-          message = {"jsonrpc" => "2.0", "id" => request_id, "method" => method, "params" => params}
-          response = Protocol.object(@transport.request(message, timeout: @timeout), "JSON-RPC response")
-          raise ProtocolError, "invalid JSON-RPC version" unless response["jsonrpc"] == "2.0"
-          raise ProtocolError, "mismatched JSON-RPC response id" unless response["id"] == request_id
-          raise_remote(response["error"]) if response["error"]
-          Protocol.deep_freeze(Protocol.object(response["result"], "JSON-RPC result").dup)
+          exchange(method, params)
+        rescue SessionExpired
+          open_session
+          exchange(method, params)
         end
+      end
+
+      def open_session
+        result = exchange("initialize", {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: {name: "nunki", version: VERSION}
+        })
+        validate_initialization(result)
+        @transport.protocol_version = PROTOCOL_VERSION
+        @transport.notify(notification("notifications/initialized"))
+        result
+      end
+
+      def exchange(method, params)
+        request_id = @sequence += 1
+        message = {"jsonrpc" => "2.0", "id" => request_id, "method" => method, "params" => params}
+        response = Protocol.object(@transport.request(message, timeout: @timeout), "JSON-RPC response")
+        raise ProtocolError, "invalid JSON-RPC version" unless response["jsonrpc"] == "2.0"
+        raise ProtocolError, "mismatched JSON-RPC response id" unless response["id"] == request_id
+        raise_remote(response["error"]) if response["error"]
+        Protocol.deep_freeze(Protocol.object(response["result"], "JSON-RPC result").dup)
       rescue Timeout
-        unless initializing
+        unless method == "initialize"
           begin
             @transport.notify(notification("notifications/cancelled", requestId: request_id, reason: "request timed out"))
           rescue StandardError

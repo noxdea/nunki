@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "rbconfig"
+require "tempfile"
 
 class MCPTest < Minitest::Test
   class FailingInitializeTransport
@@ -27,6 +28,10 @@ class MCPTest < Minitest::Test
     def protocol_version=(_version); end
     def notify(_message) = raise(Nunki::Error, "notification failed")
     def close = @closed = true
+  end
+
+  def teardown
+    File.unlink(@script.path) if @script
   end
 
   def test_stdio_tools_resources_and_prompts
@@ -140,7 +145,119 @@ class MCPTest < Minitest::Test
     assert_equal 2, joins
   end
 
+  def test_stdio_reads_non_ascii_and_answers_requests_that_reuse_an_id
+    client = scripted_client(<<~'RUBY')
+      id = JSON.parse($stdin.gets)["id"]
+      puts JSON.generate(jsonrpc: "2.0", id: id, method: "ping")
+      pong = JSON.parse($stdin.gets)
+      reply(id, {content: [{type: "text", text: "日本語 #{pong["result"]}"}]})
+      $stdin.gets
+    RUBY
+    client.start
+    assert_equal "日本語 {}", client.call_tool("echo", {}).dig("content", 0, "text")
+  ensure
+    client&.close
+  end
+
+  def test_stdio_reports_a_server_that_exited
+    client = scripted_client("exit")
+    client.start
+    sleep 0.3
+    assert_raises(Nunki::Error) { client.call_tool("echo", {}) }
+  ensure
+    client&.close
+  end
+
+  def test_stdio_timeout_covers_a_server_that_stops_reading
+    skip "interrupting a blocked pipe write is unverified on Windows" if Gem.win_platform?
+    client = scripted_client("sleep 8")
+    client.start
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_raises(Nunki::Timeout) { client.call_tool("echo", {"text" => "x" * 900_000}) }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 6
+    assert_raises(Nunki::Error) { client.call_tool("echo", {}) }
+  ensure
+    client&.close
+  end
+
+  def test_http_returns_a_response_while_the_stream_stays_open
+    handler = http_handler do |message|
+      body = lambda do |socket|
+        socket.write(sse(jsonrpc: "2.0", id: message["id"], result: mcp_result(message)))
+        sleep 3
+      end
+      ["200 OK", {"Content-Type" => "text/event-stream"}, body]
+    end
+    with_server(handler) do |server|
+      client = Nunki::MCP::Client.http(url: server.url, timeout: 2)
+      client.start
+      assert_equal "ok", client.call_tool("echo", {}).dig("content", 0, "text")
+    end
+  end
+
+  def test_http_starts_a_new_session_when_the_old_one_expired
+    sessions = 0
+    expired = true
+    handler = http_handler(session: -> { "session-#{sessions += 1}" }) do |message|
+      if expired
+        expired = false
+        next ["404 Not Found", {}, "expired"]
+      end
+      ["200 OK", {"Content-Type" => "application/json"},
+        JSON.generate(jsonrpc: "2.0", id: message["id"], result: mcp_result(message))]
+    end
+    with_server(handler) do |server|
+      client = Nunki::MCP::Client.http(url: server.url, timeout: 2)
+      client.start
+      assert_equal "ok", client.call_tool("echo", {}).dig("content", 0, "text")
+      assert_equal 2, sessions
+
+      requests = Array.new(server.requests.size) { server.requests.pop }
+      assert_equal [nil, "session-1", "session-1", nil, "session-2", "session-2"],
+        requests.map { |request| request[:headers]["mcp-session-id"] }
+    end
+  end
+
+  def test_http_close_accepts_a_session_the_server_already_ended
+    handler = http_handler(session: -> { "session-1" })
+    with_server(handler) do |server|
+      client = Nunki::MCP::Client.http(url: server.url, timeout: 2)
+      client.start
+      assert_nil client.close
+    end
+  end
+
   private
+
+  def scripted_client(body)
+    script = <<~RUBY + body
+      require "json"
+      $stdout.sync = true
+      $stdout.set_encoding("UTF-8")
+      def reply(id, value) = puts(JSON.generate(jsonrpc: "2.0", id: id, result: value))
+      reply(JSON.parse($stdin.gets)["id"], {protocolVersion: "2025-11-25", capabilities: {tools: {}}, serverInfo: {name: "scripted"}})
+      $stdin.gets
+    RUBY
+    @script = Tempfile.create(["mcp_server", ".rb"])
+    @script.write(script)
+    @script.close
+    Nunki::MCP::Client.stdio(command: [RbConfig.ruby, @script.path], timeout: 2)
+  end
+
+  # Answers initialize and notifications, 404 for DELETE, and leaves other requests to the block.
+  def http_handler(session: nil)
+    lambda do |request|
+      next ["404 Not Found", {}, ""] if request[:method] == "DELETE"
+
+      message = JSON.parse(request[:body])
+      next ["202 Accepted", {}, ""] unless message["id"]
+      next yield(message) unless message["method"] == "initialize"
+
+      headers = {"Content-Type" => "application/json"}
+      headers["MCP-Session-Id"] = session.call if session
+      ["200 OK", headers, JSON.generate(jsonrpc: "2.0", id: message["id"], result: mcp_result(message))]
+    end
+  end
 
   def mcp_result(message)
     case message["method"]
