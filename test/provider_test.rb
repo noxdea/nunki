@@ -247,11 +247,74 @@ class ProviderTest < Minitest::Test
     end
   end
 
+  def test_a_tool_request_cut_short_is_left_out
+    cut = '{"city":"Par'
+    whole = '{"city":"Par"}'
+    [cut, whole].each do |json|
+      anthropic = ->(reason) { sse(
+        {type: "content_block_start", index: 0, content_block: {type: "text", text: "hm"}}, {type: "content_block_stop", index: 0},
+        {type: "content_block_start", index: 1, content_block: {type: "tool_use", id: "1", name: "weather", input: {}}},
+        {type: "content_block_delta", index: 1, delta: {type: "input_json_delta", partial_json: json}}, {type: "content_block_stop", index: 1},
+        {type: "message_delta", delta: {stop_reason: reason}}, {type: "message_stop"}
+      ) }
+      openai = ->(reason) { sse({choices: [{delta: {content: "hm", tool_calls: [{index: 0, id: "1", function: {name: "weather", arguments: json}}]}, finish_reason: reason}]}, "[DONE]") }
+      {anthropic: [anthropic, "max_tokens"], openai: [openai, "length"]}.each do |kind, (body, reason)|
+        seen = []
+        complete_with(body.call(reason), kind: kind, stream: ->(part) { seen << part.type }) do |response, _|
+          assert_equal [reason, %i[text]], [response.finish_reason, response.message.content.map(&:type)]
+        end
+        assert_equal %i[text], seen
+      end
+    end
+    tool = {id: "1", function: {name: "weather", arguments: cut}}
+    complete_with(JSON.generate(choices: [{message: {content: "hm", tool_calls: [tool]}, finish_reason: "length"}]), type: "application/json") do |response, _|
+      assert_equal %i[text], response.message.content.map(&:type)
+    end
+    complete_with(JSON.generate(content: [{type: "tool_use", id: "1", name: "weather", input: {}}], stop_reason: "max_tokens"), kind: :anthropic, type: "application/json") do |response, _|
+      assert_empty response.message.content
+    end
+  end
+
+  def test_usage_includes_cached_input
+    start = {type: "message_start", message: {usage: {input_tokens: 3, cache_read_input_tokens: 100, cache_creation_input_tokens: 20, output_tokens: 1}}}
+    finish = {type: "message_delta", delta: {stop_reason: "end_turn"}, usage: {output_tokens: 7, cache_read_input_tokens: nil}}
+    complete_with(sse(start, finish), kind: :anthropic) do |response, _|
+      assert_equal Nunki::Usage.new(input_tokens: 123, output_tokens: 7, cache_read_tokens: 100, cache_write_tokens: 20), response.usage
+    end
+    usage = {prompt_tokens: 123, completion_tokens: 7, prompt_tokens_details: {cached_tokens: 100}}
+    complete_with(sse({choices: [], usage: usage}, "[DONE]")) do |response, _|
+      assert_equal Nunki::Usage.new(input_tokens: 123, output_tokens: 7, cache_read_tokens: 100), response.usage
+    end
+  end
+
+  def test_sends_images_and_tool_errors
+    bytes = "\x89PNG\r\n\x1a\n".b + "\x00\xff".b * 700_000
+    image = Nunki.image(bytes)
+    question = Nunki::Message.new(role: :user, content: [image, *nunki_message(:user, "what?").content])
+    failed = Nunki::Part.new(type: :tool_result, text: "no such file", tool_name: nil, tool_input: nil, tool_use_id: "1", error: true)
+    history = [question, Nunki::Message.new(role: :tool, content: [failed])]
+
+    complete_with(sse(type: "message_stop"), kind: :anthropic, messages: history, max_request_bytes: 4_000_000) do |_, request|
+      picture, text = request["messages"][0]["content"]
+      assert_equal bytes, picture["source"]["data"].unpack1("m0")
+      assert_equal ["image", "base64", "image/png", "what?"], [picture["type"], *picture["source"].values_at("type", "media_type"), text["text"]]
+      assert_equal true, request["messages"][1]["content"][0]["is_error"]
+    end
+    complete_with(sse("[DONE]"), messages: history, max_request_bytes: 4_000_000) do |_, request|
+      picture, text = request["messages"][0]["content"]
+      assert picture["image_url"]["url"].start_with?("data:image/png;base64,iVBOR")
+      assert_equal({"type" => "text", "text" => "what?"}, text)
+      assert_equal "no such file", request["messages"][1]["content"]
+    end
+    assert_operator Nunki.estimate_tokens(image), :<, 5_000
+    assert_raises(Nunki::ProtocolError) { Nunki.image("<svg/>") }
+  end
+
   private
 
-  def complete_with(body, kind: :openai, type: "text/event-stream", messages: [nunki_message(:user, "hi")], stream: nil, **options)
+  def complete_with(body, kind: :openai, type: "text/event-stream", messages: [nunki_message(:user, "hi")], stream: nil, max_request_bytes: 1_048_576, **options)
     with_server(->(_) { ["200 OK", {"Content-Type" => type}, body] }) do |server|
-      provider = Nunki::Provider.build(kind, endpoint: server.url, model: "model")
+      provider = Nunki::Provider.build(kind, endpoint: server.url, model: "model", max_request_bytes: max_request_bytes)
       response = provider.complete(messages, **options, &stream)
       yield response, JSON.parse(server.requests.pop[:body]) if block_given?
     end

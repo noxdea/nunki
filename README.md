@@ -85,6 +85,24 @@ back, so the model keeps its reasoning while you return tool results. The block
 receives thinking text as `:thinking` parts too, so check `part.type` before you
 print. OpenAI-compatible providers ignore these parts.
 
+A signature is only valid after the messages, system prompt, and tools that led to
+it. Add to a conversation with thinking, and do not edit it. Set `error: true` on a
+`:tool_result` part when the tool failed.
+
+`Nunki.image(bytes)` returns a part with a PNG, JPEG, GIF, or WebP image for a
+`:user` message. Raise `max_request_bytes`, 1 MiB by default, for large images:
+
+```ruby
+question = text.with(text: "What is wrong in this screenshot?")
+image = Nunki.image(File.binread("screenshot.png"))
+message = Nunki::Message.new(role: :user, content: [image, question])
+```
+
+`response.finish_reason` holds the provider's reason. When a response stops early,
+for example at `max_tokens`, its tool requests may be incomplete and are left out.
+`response.usage` counts all input in `input_tokens`, and the cached part of it in
+`cache_read_tokens` and `cache_write_tokens`.
+
 `parameters:` adds provider-specific request fields, or replaces those Nunki
 sends. `nil` removes a field, for example for models that need
 `max_completion_tokens`:
@@ -92,6 +110,17 @@ sends. `nil` removes a field, for example for models that need
 ```ruby
 provider.complete(messages, max_tokens: 4096, parameters: {
   temperature: 0.2, max_tokens: nil, max_completion_tokens: 4096
+})
+```
+
+For Anthropic models, the same option turns on prompt caching and sets how much the
+model thinks. Thinking counts towards `max_tokens`, so leave room for it:
+
+```ruby
+provider.complete(messages, max_tokens: 16_000, parameters: {
+  cache_control: {type: "ephemeral"},
+  thinking: {type: "adaptive", display: "summarized"},
+  output_config: {effort: "high"}
 })
 ```
 
@@ -121,7 +150,8 @@ provider = Nunki::Provider.build(
 `Nunki.estimate_tokens(value)` provides a byte-based estimate.
 `Nunki.truncate(messages, max_tokens:)` drops the oldest messages while always
 retaining the newest one, or raises if that message alone exceeds the budget.
-Tool results left without the message that requested them are dropped as well.
+Tool results left without the message that requested them are dropped as well, and
+so is thinking that followed a dropped message.
 
 ## MCP
 

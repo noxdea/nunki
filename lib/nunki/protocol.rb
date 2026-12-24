@@ -10,7 +10,7 @@ module Nunki
 
     module_function
 
-    def json(value, depth = 0)
+    def json(value, depth = 0, max_string: MAX_STRING)
       raise ProtocolError, "JSON nesting exceeds #{MAX_DEPTH}" if depth > MAX_DEPTH
 
       case value
@@ -19,13 +19,13 @@ module Nunki
       when Float
         raise ProtocolError, "JSON number must be finite" unless value.finite?
       when String
-        string(value, "JSON string")
+        string(value, "JSON string", max: max_string)
       when Array
-        collection(value, "JSON array").each { |item| json(item, depth + 1) }
+        collection(value, "JSON array").each { |item| json(item, depth + 1, max_string: max_string) }
       when Hash
         object(value, "JSON object").each do |key, item|
           raise ProtocolError, "JSON object keys must be strings or symbols" unless key.is_a?(String) || key.is_a?(Symbol)
-          json(item, depth + 1)
+          json(item, depth + 1, max_string: max_string)
         end
       else
         raise ProtocolError, "unsupported JSON value: #{value.class}"

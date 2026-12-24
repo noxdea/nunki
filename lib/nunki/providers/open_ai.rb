@@ -33,20 +33,28 @@ module Nunki
 
         parts = []
         parts << text_part(state[:text]) unless state[:text].empty?
-        state[:tools].sort.each do |_index, tool|
+        (cut_short?(state[:finish]) ? [] : state[:tools].sort).each do |_index, tool|
           part = tool_part(tool[:name], parse_tool_input(tool[:arguments]), tool[:id])
           parts << part
           yield part if block_given?
         end
-        usage = state[:usage] || [Nunki.estimate_tokens(messages), Nunki.estimate_tokens(parts)]
-        response(parts, usage, state[:finish])
+        response(parts, decode_usage(state[:usage], messages, parts), state[:finish])
+      end
+
+      # The last tool request of such a response may be incomplete.
+      def cut_short?(finish) = %w[length content_filter].include?(finish)
+
+      def decode_usage(usage, messages, parts)
+        return Usage.new(input_tokens: Nunki.estimate_tokens(messages), output_tokens: Nunki.estimate_tokens(parts)) unless usage
+        input, output = %w[prompt_tokens completion_tokens].map { |name| Protocol.uint(usage[name], "usage") }
+        details = Protocol.object(usage["prompt_tokens_details"] || {}, "usage")
+        Usage.new(input_tokens: input, output_tokens: output, cache_read_tokens: Protocol.uint(details["cached_tokens"] || 0, "usage"))
       end
 
       def consume_stream(message, state)
         raise_stream_error(message["error"]) if message["error"]
         usage = message["usage"]
-        usage = Protocol.object(usage, "usage") if usage
-        state[:usage] = [usage["prompt_tokens"], usage["completion_tokens"]].map { |v| Protocol.uint(v, "usage") } if usage
+        state[:usage] = Protocol.object(usage, "usage") if usage
 
         Protocol.collection(message.fetch("choices", []), "choices").each do |choice|
           choice = Protocol.object(choice, "choice")
@@ -84,14 +92,11 @@ module Nunki
         value = Protocol.object(choice["message"], "message")
         parts = []
         parts << text_part(Protocol.string(value["content"], "content")) if value["content"]
-        consume_nonstream_tools(value["tool_calls"], parts) if value["tool_calls"]
-        usage = message["usage"]
-        usage = Protocol.object(usage, "usage") if usage
-        counts = usage ? [usage["prompt_tokens"], usage["completion_tokens"]].map { |v| Protocol.uint(v, "usage") } :
-          [Nunki.estimate_tokens(messages), Nunki.estimate_tokens(parts)]
         finish = choice["finish_reason"] && Protocol.string(choice["finish_reason"], "finish reason")
+        consume_nonstream_tools(value["tool_calls"], parts) if value["tool_calls"] && !cut_short?(finish)
+        usage = message["usage"] && Protocol.object(message["usage"], "usage")
         parts.each { |part| yield part }
-        response(parts, counts, finish)
+        response(parts, decode_usage(usage, messages, parts), finish)
       end
 
       def consume_nonstream_tools(calls, parts)
@@ -115,12 +120,23 @@ module Nunki
           return results.map { |part| {role: "tool", tool_call_id: part.tool_use_id, content: part.text} }
         end
 
-        encoded = {role: role, content: text.empty? ? nil : text}
+        encoded = {role: role, content: encode_content(message.content, text)}
         calls = message.content.select { |part| part.type.to_s.to_sym == :tool_use }
         encoded[:tool_calls] = calls.map do |part|
           {id: part.tool_use_id, type: "function", function: {name: part.tool_name, arguments: JSON.generate(part.tool_input)}}
         end unless calls.empty?
         [encoded]
+      end
+
+      # Servers that only know text accept a string everywhere, so the list form is kept for images.
+      def encode_content(parts, text)
+        return text.empty? ? nil : text unless parts.any? { |part| part.type.to_s == "image" }
+        parts.filter_map do |part|
+          case part.type.to_s
+          when "text" then {type: "text", text: part.text}
+          when "image" then {type: "image_url", image_url: {url: "data:#{part.media_type};base64,#{part.text}"}}
+          end
+        end
       end
 
       def encode_tool(tool)

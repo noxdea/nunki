@@ -38,7 +38,7 @@ module Nunki
 
       # timeout bounds the whole exchange, retries included; read_timeout only bounds each read.
       def post_json(payload, headers: {}, timeout: nil, &event_handler)
-        body = JSON.generate(Protocol.json(payload))
+        body = JSON.generate(Protocol.json(payload, max_string: @max_request_bytes))
         raise ProtocolError, "request exceeds #{@max_request_bytes} bytes" if body.bytesize > @max_request_bytes
 
         request(Net::HTTP::Post, body, headers, timeout, &event_handler)

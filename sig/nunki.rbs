@@ -36,9 +36,11 @@ module Nunki
     attr_reader tool_input: object?
     attr_reader tool_use_id: String?
     attr_reader signature: String?
-    def self.new: (String | Symbol, String?, String?, object?, String?, ?String?) -> Part
-                | (type: String | Symbol, text: String?, tool_name: String?, tool_input: object?, tool_use_id: String?, ?signature: String?) -> Part
-    def with: (?type: String | Symbol, ?text: String?, ?tool_name: String?, ?tool_input: object?, ?tool_use_id: String?, ?signature: String?) -> Part
+    attr_reader error: bool
+    attr_reader media_type: String?
+    def self.new: (String | Symbol, String?, String?, object?, String?, ?String?, ?bool, ?String?) -> Part
+                | (type: String | Symbol, text: String?, tool_name: String?, tool_input: object?, tool_use_id: String?, ?signature: String?, ?error: bool, ?media_type: String?) -> Part
+    def with: (?type: String | Symbol, ?text: String?, ?tool_name: String?, ?tool_input: object?, ?tool_use_id: String?, ?signature: String?, ?error: bool, ?media_type: String?) -> Part
   end
   class Tool
     attr_reader name: String
@@ -51,9 +53,11 @@ module Nunki
   class Usage
     attr_reader input_tokens: Integer
     attr_reader output_tokens: Integer
-    def self.new: (Integer, Integer) -> Usage
-                | (input_tokens: Integer, output_tokens: Integer) -> Usage
-    def with: (?input_tokens: Integer, ?output_tokens: Integer) -> Usage
+    attr_reader cache_read_tokens: Integer
+    attr_reader cache_write_tokens: Integer
+    def self.new: (Integer, Integer, ?Integer, ?Integer) -> Usage
+                | (input_tokens: Integer, output_tokens: Integer, ?cache_read_tokens: Integer, ?cache_write_tokens: Integer) -> Usage
+    def with: (?input_tokens: Integer, ?output_tokens: Integer, ?cache_read_tokens: Integer, ?cache_write_tokens: Integer) -> Usage
   end
   class Response
     attr_reader message: Message
@@ -64,6 +68,7 @@ module Nunki
     def with: (?message: Message, ?usage: Usage, ?finish_reason: String?) -> Response
   end
 
+  def self.image: (String bytes) -> Part
   def self.estimate_tokens: (Message | Part | Array[Message | Part] | String value) -> Integer
   def self.truncate: (Array[Message] messages, max_tokens: Integer) -> Array[Message]
 

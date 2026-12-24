@@ -20,7 +20,7 @@ module Nunki
         payload[:system] = system if system
         payload[:tools] = tools.map { |tool| encode_tool(tool) } unless tools.empty?
         payload = apply_parameters(payload, parameters)
-        state = {parts: [], active: {}, usage: [0, 0], finish: nil, done: false}
+        state = {parts: [], active: {}, usage: {}, finish: nil, done: false}
 
         result = @client.post_json(payload, headers: {
           "Accept" => "text/event-stream, application/json",
@@ -32,35 +32,53 @@ module Nunki
         return consume_response(result.body, messages) { |part| yield part if block_given? } unless result.body.empty?
         raise Error, "stream ended before the response was complete" unless state[:done] || state[:finish]
 
-        usage = state[:usage]
-        usage[0] = Nunki.estimate_tokens(messages) if usage[0].zero?
-        usage[1] = Nunki.estimate_tokens(state[:parts]) if usage[1].zero?
-        response(state[:parts], usage, state[:finish])
+        parts = state[:parts].filter_map do |part|
+          next part unless part.is_a?(Hash)
+          decode_tool(part).tap { |tool| yield tool if block_given? } if complete_tools?(state[:finish])
+        end
+        response(parts, decode_usage(state[:usage], messages, parts), state[:finish])
       end
+
+      # A response that stopped for another reason, such as max_tokens, may end inside a tool request.
+      def complete_tools?(finish) = finish.nil? || finish == "tool_use"
 
       def consume_stream(message, state)
         case message["type"]
         when "message_start"
-          usage = Protocol.object(Protocol.object(message["message"], "message").fetch("usage", {}), "usage")
-          state[:usage][0] = Protocol.uint(usage.fetch("input_tokens", 0), "input tokens")
+          merge_usage(state, Protocol.object(message["message"], "message"))
         when "content_block_start"
           start_block(message, state) { |part| yield part }
         when "content_block_delta"
           consume_delta(message, state) { |part| yield part }
         when "content_block_stop"
-          finish_block(message, state) { |part| yield part }
+          finish_block(message, state)
         when "message_delta"
           delta = Protocol.object(message["delta"], "message delta")
           state[:finish] = Protocol.string(delta["stop_reason"], "stop reason") if delta["stop_reason"]
-          usage = Protocol.object(message.fetch("usage", {}), "usage")
-          state[:usage][0] = Protocol.uint(usage["input_tokens"], "input tokens") if usage["input_tokens"]
-          state[:usage][1] = Protocol.uint(usage["output_tokens"], "output tokens") if usage["output_tokens"]
+          merge_usage(state, message)
         when "message_stop"
           state[:done] = true
         when "error"
           error = Protocol.object(message["error"], "error")
           raise Error, Protocol.string(error["message"], "error message")
         end
+      end
+
+      # Counts are cumulative, and later events may leave some out.
+      def merge_usage(state, message)
+        state[:usage] = state[:usage].merge(Protocol.object(message["usage"] || {}, "usage").compact)
+      end
+
+      # The API counts cached input apart from input_tokens.
+      def decode_usage(usage, messages, parts)
+        fresh, read, written, output = %w[input_tokens cache_read_input_tokens cache_creation_input_tokens output_tokens]
+          .map { |name| Protocol.uint(usage[name] || 0, name.tr("_", " ")) }
+        input = fresh + read + written
+        Usage.new(
+          input_tokens: input.zero? ? Nunki.estimate_tokens(messages) : input,
+          output_tokens: output.zero? ? Nunki.estimate_tokens(parts) : output,
+          cache_read_tokens: read, cache_write_tokens: written
+        )
       end
 
       def start_block(message, state)
@@ -116,24 +134,22 @@ module Nunki
         when :redacted_thinking
           state[:parts] << block[:part]
         else
-          input = block[:json].empty? ? Protocol.object(block[:input], "tool input") :
-            Protocol.object(Protocol.parse(block[:json], "tool input"), "tool input")
-          part = tool_part(block[:name], input, block[:id])
-          state[:parts] << part
-          yield part
+          state[:parts] << block
         end
+      end
+
+      def decode_tool(block)
+        input = block[:json].empty? ? block[:input] : Protocol.parse(block[:json], "tool input")
+        tool_part(block[:name], input, block[:id])
       end
 
       def consume_response(body, messages)
         value = Protocol.object(Protocol.parse(body), "response")
         parts = Protocol.collection(value["content"], "content").filter_map { |part| decode_part(part) }
-        usage = Protocol.object(value.fetch("usage", {}), "usage")
-        counts = [
-          usage["input_tokens"] ? Protocol.uint(usage["input_tokens"], "input tokens") : Nunki.estimate_tokens(messages),
-          usage["output_tokens"] ? Protocol.uint(usage["output_tokens"], "output tokens") : Nunki.estimate_tokens(parts)
-        ]
+        parts = parts.reject { |part| part.type == :tool_use } unless complete_tools?(value["stop_reason"])
+        usage = decode_usage(Protocol.object(value["usage"] || {}, "usage"), messages, parts)
         parts.each { |part| yield part unless part.type == :redacted_thinking || (part.type == :thinking && part.text.empty?) }
-        response(parts, counts, value["stop_reason"])
+        response(parts, usage, value["stop_reason"])
       end
 
       def decode_part(value)
@@ -168,7 +184,9 @@ module Nunki
         when :thinking then {type: "thinking", thinking: part.text, signature: part.signature}
         when :redacted_thinking then {type: "redacted_thinking", data: part.signature}
         when :tool_use then {type: "tool_use", id: part.tool_use_id, name: part.tool_name, input: part.tool_input}
-        when :tool_result then {type: "tool_result", tool_use_id: part.tool_use_id, content: part.text}
+        when :tool_result
+          {type: "tool_result", tool_use_id: part.tool_use_id, content: part.text}.merge(part.error ? {is_error: true} : {})
+        when :image then {type: "image", source: {type: "base64", media_type: part.media_type, data: part.text}}
         else raise ProtocolError, "unsupported part type: #{part.type}"
         end
       end

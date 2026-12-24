@@ -86,7 +86,7 @@ module Nunki
     def response(parts, usage, finish_reason)
       Response.new(
         message: Message.new(role: :assistant, content: parts.freeze),
-        usage: Usage.new(input_tokens: usage[0], output_tokens: usage[1]),
+        usage: usage,
         finish_reason: finish_reason
       )
     end

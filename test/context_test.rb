@@ -36,4 +36,18 @@ class ContextTest < Minitest::Test
     assert_equal [messages.last], Nunki.truncate(messages, max_tokens: 20)
     assert_equal messages, Nunki.truncate(messages, max_tokens: 200)
   end
+
+  # The signature covers the messages before the block, so it is invalid once they are gone.
+  def test_truncation_removes_thinking_that_followed_dropped_messages
+    thinking = text("").with(type: :thinking, signature: "s")
+    messages = [
+      nunki_message(:user, "a" * 400),
+      Nunki::Message.new(role: :assistant, content: [thinking, text("answer")]),
+      Nunki::Message.new(role: :assistant, content: [thinking.with(type: :redacted_thinking)]),
+      nunki_message(:user, "latest")
+    ]
+
+    assert_equal messages, Nunki.truncate(messages, max_tokens: 1_000)
+    assert_equal [nunki_message(:assistant, "answer"), messages.last], Nunki.truncate(messages, max_tokens: 30)
+  end
 end

@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- Drop thinking when a history is truncated. Current Anthropic models answer 400 to thinking whose earlier messages
+  are gone, so every request failed once a conversation passed `context_limit`
+- Leave out tool requests of a response that stopped early, for example at `max_tokens`. They were returned as
+  complete, or raised `ProtocolError` and lost the text
+- Count cached input in `Usage#input_tokens` for Anthropic, and add `Usage#cache_read_tokens` and `#cache_write_tokens`
+- Add `Nunki.image` and `:image` parts, and `Part#error` for failed tools
+
 ## 0.1.1 - 2026-12-24
 
 - Read SSE streams split inside a multibyte character, and accept CR line endings and a byte order mark

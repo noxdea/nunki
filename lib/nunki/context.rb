@@ -2,13 +2,29 @@
 
 module Nunki
   module Context
+    IMAGE_TYPES = {
+      "image/png" => /\A\x89PNG\r\n\x1a\n/n, "image/jpeg" => /\A\xff\xd8\xff/n,
+      "image/gif" => /\AGIF8[79]a/n, "image/webp" => /\ARIFF.{4}WEBP/mn
+    }.freeze
+    # ponytail: about one megapixel for each image; read its size if budgets need to be closer.
+    IMAGE_TOKENS = 1_600
+    private_constant :IMAGE_TOKENS
+
     module_function
+
+    def image(bytes)
+      raise ProtocolError, "image must be a string of bytes" unless bytes.is_a?(String)
+      media_type, = IMAGE_TYPES.find { |_type, signature| signature.match?(bytes.b) }
+      raise ProtocolError, "image must be PNG, JPEG, GIF, or WebP" unless media_type
+      Part.new(type: :image, text: [bytes].pack("m0"), tool_name: nil, tool_input: nil, tool_use_id: nil, media_type: media_type)
+    end
 
     def estimate_tokens(value)
       case value
       when Message
         estimate_string(value.role.to_s) + estimate_tokens(value.content)
       when Part
+        return IMAGE_TOKENS if value.type.to_s == "image"
         estimate_string([value.type, value.text, value.tool_name, value.tool_input, value.tool_use_id, value.signature].compact.join)
       when Array
         value.sum { |item| estimate_tokens(item) }
@@ -31,7 +47,16 @@ module Nunki
       end
       raise ProtocolError, "latest message exceeds token budget" if total > max_tokens
 
-      messages.drop(first).freeze
+      first.zero? ? messages.dup.freeze : without_thinking(messages.drop(first)).freeze
+    end
+
+    # A thinking block is only valid after the messages that led to it, and providers reject the request otherwise.
+    def without_thinking(messages)
+      messages.filter_map do |message|
+        content = message.content.reject { |part| %w[thinking redacted_thinking].include?(part.type.to_s) }
+        next message if content.length == message.content.length
+        message.with(content: content.freeze) unless content.empty?
+      end
     end
 
     # Providers reject a tool result whose tool request was dropped before it.
@@ -67,6 +92,9 @@ module Nunki
       when :tool_result
         Protocol.string(part.tool_use_id, "tool use id", empty: false, max: 1024)
         Protocol.string(part.text, "tool result")
+      when :image
+        raise ProtocolError, "unsupported image type: #{part.media_type}" unless IMAGE_TYPES.key?(part.media_type)
+        Protocol.string(part.text, "image", empty: false, max: nil)
       else
         raise ProtocolError, "unsupported part type: #{part.type}"
       end
@@ -75,6 +103,7 @@ module Nunki
     def estimate_string(text) = [(text.bytesize + 3) / 4, 1].max
   end
 
+  def self.image(bytes) = Context.image(bytes)
   def self.estimate_tokens(value) = Context.estimate_tokens(value)
   def self.truncate(messages, max_tokens:) = Context.truncate(messages, max_tokens: max_tokens)
 end

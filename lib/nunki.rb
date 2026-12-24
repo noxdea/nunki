@@ -71,9 +71,9 @@ module Nunki
   end
 
   Message = Value.define(:role, :content)
-  Part = Value.define(:type, :text, :tool_name, :tool_input, :tool_use_id, signature: nil)
+  Part = Value.define(:type, :text, :tool_name, :tool_input, :tool_use_id, signature: nil, error: false, media_type: nil)
   Tool = Value.define(:name, :description, :input_schema)
-  Usage = Value.define(:input_tokens, :output_tokens)
+  Usage = Value.define(:input_tokens, :output_tokens, cache_read_tokens: 0, cache_write_tokens: 0)
   Response = Value.define(:message, :usage, :finish_reason)
   private_constant :Value
 end
