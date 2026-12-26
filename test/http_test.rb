@@ -95,6 +95,15 @@ class HTTPTest < Minitest::Test
     end
   end
 
+  def test_error_messages_contain_the_explanation_of_the_provider
+    {'{"type":"error","error":{"type":"x","message":"no model"}}' => ": no model", '[{"error":{"message":"no key"}}]' => ": no key",
+     '{"error":"not found"}' => ": not found", '{"message":"bad"}' => ": bad", "<html>" => "", "" => "", "[]" => ""}.each do |body, reason|
+      assert_equal "HTTP request failed with status 400#{reason}", Nunki::HTTPError.new(400, body).message
+      assert_equal "HTTP request failed with status 429#{reason}", Nunki::RateLimited.new(body).message
+    end
+    assert_equal "HTTP request failed with status 500", Nunki::HTTPError.new(500).message
+  end
+
   def test_keeps_the_body_of_an_error_sent_as_an_event_stream
     with_server(->(_) { ["400 Bad Request", {"Content-Type" => "text/event-stream"}, "data: 理由\n\n"] }) do |server|
       error = assert_raises(Nunki::HTTPError) { Nunki::HTTP::Client.new(endpoint: server.url).post_json({}) }

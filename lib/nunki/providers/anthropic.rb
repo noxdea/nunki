@@ -173,11 +173,13 @@ module Nunki
       def encode_messages(messages)
         messages.slice_when { |a, b| a.role.to_s != "tool" || b.role.to_s != "tool" }.map do |group|
           role = group.first.role.to_s
-          {role: role == "tool" ? "user" : role, content: group.flat_map(&:content).map { |part| encode_part(part) }}
+          {role: role == "tool" ? "user" : role, content: group.flat_map(&:content).filter_map { |part| encode_part(part) }}
         end
       end
 
       def encode_part(part)
+        # Thinking without a signature came from another provider.
+        return if part.type.to_s == "thinking" && part.signature.nil?
         block = case part.type.to_s.to_sym
         when :provider then {}
         when :text then {type: "text", text: part.text}
@@ -189,7 +191,7 @@ module Nunki
         when :image then {type: "image", source: {type: "base64", media_type: part.media_type, data: part.text}}
         else raise ProtocolError, "unsupported part type: #{part.type}"
         end
-        block.merge(part.extra)
+        block.merge(part.extra.reject { |name, _| name == "extra_content" })
       end
 
       def encode_tool(tool)

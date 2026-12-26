@@ -14,7 +14,20 @@ module Nunki
     def initialize(status, body = nil)
       @status = status
       @body = body
-      super("HTTP request failed with status #{status}")
+      super(["HTTP request failed with status #{status}", reason].compact.join(": "))
+    end
+
+    private
+
+    # The text in the shapes that providers use: {"error": {"message": ""}}, {"error": ""}, or {"message": ""}.
+    def reason
+      value = JSON.parse(@body.to_s)
+      value = value.first if value.is_a?(Array)
+      value = value["error"] || value if value.is_a?(Hash)
+      value = value["message"] if value.is_a?(Hash)
+      value.scrub[0, 500] if value.is_a?(String) && !value.empty?
+    rescue JSON::ParserError, EncodingError
+      nil
     end
   end
 

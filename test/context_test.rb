@@ -61,5 +61,7 @@ class ContextTest < Minitest::Test
 
     assert_equal messages, Nunki.truncate(messages, max_tokens: 1_000)
     assert_equal [nunki_message(:assistant, "answer"), messages.last], Nunki.truncate(messages, max_tokens: 30)
+    unsigned = [messages[0], nunki_message(:assistant, "why").with(content: [thinking.with(signature: nil)]), messages.last]
+    assert_equal unsigned.drop(1), Nunki.truncate(unsigned, max_tokens: 30)
   end
 end

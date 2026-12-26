@@ -83,7 +83,8 @@ Anthropic models that think return `:thinking` parts, and sometimes
 `response.message` to the history unchanged, and Nunki sends their `signature`
 back, so the model keeps its reasoning while you return tool results. The block
 receives thinking text as `:thinking` parts too, so check `part.type` before you
-print. OpenAI-compatible providers ignore these parts.
+print. OpenAI-compatible servers that return reasoning, such as DeepSeek or vLLM, work
+the same way. Each kind of provider ignores the thinking of the other.
 
 A signature is only valid after the messages, system prompt, and tools that led to
 it. Add to a conversation with thinking, and do not edit it. Set `error: true` on a

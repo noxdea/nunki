@@ -319,6 +319,31 @@ class ProviderTest < Minitest::Test
     end
   end
 
+  def test_reasoning_of_openai_compatible_servers_returns_with_the_tool_result
+    signature = {"google" => {"thought_signature" => "s=="}}
+    call = {"id" => "1", "type" => "function", "function" => {"name" => "weather", "arguments" => '{"city":"Paris"}'}, "extra_content" => signature}
+    {%w[reasoning_content] => "reasoning_content", %w[reasoning] => "reasoning", %w[reasoning reasoning_content] => "reasoning_content"}.each do |names, sent|
+      chunk = ->(text) { {choices: [{delta: names.to_h { |name| [name, text] }.merge(content: nil)}]} }
+      streamed = sse(chunk.call("Look "), chunk.call("it up."), chunk.call(nil),
+        {choices: [{delta: {tool_calls: [call.merge(index: 0)]}, finish_reason: "tool_calls"}]}, "[DONE]")
+      plain = JSON.generate(choices: [{message: names.to_h { |name| [name, "Look it up."] }.merge(content: nil, tool_calls: [call]), finish_reason: "tool_calls"}])
+      {streamed => "text/event-stream", plain => "application/json"}.each do |body, type|
+        seen = []
+        message = nil
+        complete_with(body, type: type, stream: ->(part) { seen << part }) { |response, _| message = response.message }
+        assert_equal "Look it up.", seen.select { |part| part.type == :thinking }.map(&:text).join
+        assert_equal %i[thinking tool_use], message.content.map(&:type)
+
+        complete_with(sse("[DONE]"), messages: [message]) do |_, request|
+          assert_equal({"role" => "assistant", "content" => nil, sent => "Look it up.", "tool_calls" => [call]}, request["messages"][0])
+        end
+        complete_with(sse(type: "message_stop"), kind: :anthropic, messages: [message]) do |_, request|
+          assert_equal [{"type" => "tool_use", "id" => "1", "name" => "weather", "input" => {"city" => "Paris"}}], request["messages"][0]["content"]
+        end
+      end
+    end
+  end
+
   def test_tool_options
     strict = weather_tool.with(options: {"strict" => true})
     search = Nunki::Tool.new(name: "web_search", description: nil, input_schema: nil, options: {type: "web_search_20260318", max_uses: 5})

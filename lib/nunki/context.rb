@@ -51,10 +51,10 @@ module Nunki
       first.zero? ? messages.dup.freeze : without_thinking(messages.drop(first)).freeze
     end
 
-    # A thinking block is only valid after the messages that led to it, and providers reject the request otherwise.
+    # A signed thinking block is only valid after the messages that led to it, and providers reject the request otherwise.
     def without_thinking(messages)
       messages.filter_map do |message|
-        content = message.content.reject { |part| %w[thinking redacted_thinking].include?(part.type.to_s) }
+        content = message.content.reject { |part| part.signature && %w[thinking redacted_thinking].include?(part.type.to_s) }
         next message if content.length == message.content.length
         message.with(content: content.freeze) unless content.empty?
       end
@@ -87,7 +87,7 @@ module Nunki
         Protocol.string(part.text, "text part")
       when :thinking
         Protocol.string(part.text, "thinking part")
-        Protocol.string(part.signature, "thinking signature")
+        Protocol.string(part.signature, "thinking signature") if part.signature
       when :redacted_thinking
         Protocol.string(part.signature, "redacted thinking")
       when :tool_use

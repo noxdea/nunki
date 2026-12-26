@@ -10,6 +10,9 @@
 - Add `Nunki.image` and `:image` parts, and `Part#error` for failed tools
 - Keep the Anthropic blocks that Nunki does not read, such as web searches with their results, compaction summaries,
   and citations, and send them back unchanged. They were dropped, so the next request lost the search or was rejected
+- Return the reasoning of OpenAI-compatible servers (`reasoning_content` or `reasoning`) as `:thinking` parts and send it
+  back, with the `extra_content` of tool requests. DeepSeek and Gemini answer 400 to a tool result without them
+- Put the provider's explanation in the message of `HTTPError`
 - Add `Tool#options` for fields such as `strict`, and for tools that Anthropic runs or defines
 - Add `Response#details` with the other fields of an Anthropic response, such as `container` and `stop_details`
 

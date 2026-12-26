@@ -3,6 +3,10 @@
 module Nunki
   module Providers
     class OpenAI < Provider
+      # Servers name the reasoning of a model differently, and some send it under both names.
+      REASONING = %w[reasoning_content reasoning].freeze
+      private_constant :REASONING
+
       def self.headers(api_key)
         api_key ? {"Authorization" => "Bearer #{Protocol.string(api_key, "api_key", empty: false, max: 8192)}"} : {}
       end
@@ -22,7 +26,7 @@ module Nunki
         payload[:tools] = tools.map { |tool| encode_tool(tool) } unless tools.empty?
 
         payload = apply_parameters(payload, parameters)
-        state = {text: +"", tools: {}, finish: nil, usage: nil, done: false}
+        state = {text: +"", reasoning: {}, tools: {}, finish: nil, usage: nil, done: false}
         result = @client.post_json(payload, headers: {"Accept" => "text/event-stream, application/json"}) do |event|
           next if event.data.empty?
           next state[:done] = true if event.data == "[DONE]"
@@ -31,10 +35,10 @@ module Nunki
         return consume_response(result.body, messages) { |part| yield part if block_given? } unless result.body.empty?
         raise Error, "stream ended before the response was complete" unless state[:done] || state[:finish]
 
-        parts = []
+        parts = state[:reasoning].first(1).map { |name, text| reasoning_part(name, text) }
         parts << text_part(state[:text]) unless state[:text].empty?
         (cut_short?(state[:finish]) ? [] : state[:tools].sort).each do |_index, tool|
-          part = tool_part(tool[:name], parse_tool_input(tool[:arguments]), tool[:id])
+          part = tool_part(tool[:name], parse_tool_input(tool[:arguments]), tool[:id]).with(extra: tool[:extra])
           parts << part
           yield part if block_given?
         end
@@ -60,6 +64,11 @@ module Nunki
           choice = Protocol.object(choice, "choice")
           state[:finish] = Protocol.string(choice["finish_reason"], "finish reason") if choice["finish_reason"]
           delta = Protocol.object(choice.fetch("delta", {}), "delta")
+          name, text = reasoning(delta)
+          if text
+            (state[:reasoning][name] ||= +"") << text
+            yield thinking_part(text)
+          end
           if delta["content"]
             text = Protocol.string(delta["content"], "content delta")
             state[:text] << text
@@ -68,6 +77,13 @@ module Nunki
           consume_tool_deltas(delta["tool_calls"], state) if delta["tool_calls"]
         end
       end
+
+      def reasoning(message)
+        name = REASONING.find { |key| message[key].is_a?(String) && !message[key].empty? }
+        [name, Protocol.string(message[name], "reasoning")] if name
+      end
+
+      def reasoning_part(name, text) = thinking_part(text).with(extra: {name => text})
 
       def raise_stream_error(error)
         error = error["message"] if error.is_a?(Hash)
@@ -78,7 +94,8 @@ module Nunki
         Protocol.collection(calls, "tool calls").each do |call|
           call = Protocol.object(call, "tool call")
           index = Protocol.uint(call["index"], "tool call index")
-          tool = state[:tools][index] ||= {id: nil, name: +"", arguments: +""}
+          tool = state[:tools][index] ||= {id: nil, name: +"", arguments: +"", extra: {}}
+          tool[:extra] = tool[:extra].merge(call.slice("extra_content"))
           tool[:id] = Protocol.string(call["id"], "tool call id") if call["id"]
           function = Protocol.object(call.fetch("function", {}), "tool function")
           tool[:name] << Protocol.string(function["name"], "tool name") if function["name"]
@@ -90,7 +107,8 @@ module Nunki
         message = Protocol.object(Protocol.parse(body), "response")
         choice = Protocol.object(Protocol.collection(message["choices"], "choices").first, "choice")
         value = Protocol.object(choice["message"], "message")
-        parts = []
+        name, text = reasoning(value)
+        parts = text ? [reasoning_part(name, text)] : []
         parts << text_part(Protocol.string(value["content"], "content")) if value["content"]
         finish = choice["finish_reason"] && Protocol.string(choice["finish_reason"], "finish reason")
         consume_nonstream_tools(value["tool_calls"], parts) if value["tool_calls"] && !cut_short?(finish)
@@ -107,7 +125,7 @@ module Nunki
             Protocol.string(function["name"], "tool name", empty: false),
             parse_tool_input(Protocol.string(function["arguments"], "tool arguments")),
             Protocol.string(call["id"], "tool id", empty: false)
-          )
+          ).with(extra: call.slice("extra_content"))
         end
       end
 
@@ -121,9 +139,11 @@ module Nunki
         end
 
         encoded = {role: role, content: encode_content(message.content, text)}
+        message.content.each { |part| encoded.merge!(part.extra.slice(*REASONING)) if part.type.to_s == "thinking" }
         calls = message.content.select { |part| part.type.to_s.to_sym == :tool_use }
         encoded[:tool_calls] = calls.map do |part|
           {id: part.tool_use_id, type: "function", function: {name: part.tool_name, arguments: JSON.generate(part.tool_input)}}
+            .merge(part.extra.slice("extra_content"))
         end unless calls.empty?
         [encoded]
       end
