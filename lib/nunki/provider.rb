@@ -73,8 +73,11 @@ module Nunki
       tools.each do |tool|
         raise ProtocolError, "tool must be a Nunki::Tool" unless tool.is_a?(Tool)
         Protocol.string(tool.name, "tool name", empty: false, max: 256)
-        Protocol.string(tool.description, "tool description", max: 16_384)
-        Protocol.json(Protocol.object(tool.input_schema, "tool input schema"))
+        options = Protocol.json(Protocol.object(tool.options, "tool options"))
+        # The provider knows the description and schema of a tool with a type of its own.
+        typed = options.key?(:type) || options.key?("type")
+        Protocol.string(tool.description, "tool description", max: 16_384) unless typed && tool.description.nil?
+        Protocol.json(Protocol.object(tool.input_schema, "tool input schema")) unless typed && tool.input_schema.nil?
       end
       tools
     end
@@ -83,11 +86,12 @@ module Nunki
       Protocol.object(Protocol.parse(event.data, "SSE data"), "SSE data")
     end
 
-    def response(parts, usage, finish_reason)
+    def response(parts, usage, finish_reason, details = {})
       Response.new(
         message: Message.new(role: :assistant, content: parts.freeze),
         usage: usage,
-        finish_reason: finish_reason
+        finish_reason: finish_reason,
+        details: details.freeze
       )
     end
 

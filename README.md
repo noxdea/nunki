@@ -98,6 +98,47 @@ image = Nunki.image(File.binread("screenshot.png"))
 message = Nunki::Message.new(role: :user, content: [image, question])
 ```
 
+`options:` adds fields to a tool definition. `strict: true` makes the provider hold
+the input to the schema:
+
+```ruby
+Nunki::Tool.new(
+  name: "weather", description: "Get weather", options: {strict: true},
+  input_schema: {
+    type: "object", properties: {city: {type: "string"}},
+    required: ["city"], additionalProperties: false
+  }
+)
+```
+
+Tools that Anthropic runs or defines have a `type` and need no description or schema:
+
+```ruby
+search = Nunki::Tool.new(
+  name: "web_search", description: nil, input_schema: nil,
+  options: {type: "web_search_20260318", max_uses: 5}
+)
+```
+
+The searches, their results, and other blocks that Nunki does not read appear in
+`response.message` as `:provider` parts, with the block in `part.extra`. On other
+parts `extra` holds the remaining fields, for example the `citations` of a text.
+The stream block does not receive `:provider` parts. When the finish reason is
+`pause_turn`, append the message and ask again with the same tools, and with the
+container if there is one:
+
+```ruby
+5.times do
+  break unless response.finish_reason == "pause_turn"
+  messages += [response.message]
+  container = response.details.dig("container", "id") || container
+  response = provider.complete(messages, tools: [search], parameters: {container: container})
+end
+```
+
+`response.details` holds the other fields of an Anthropic response, for example
+`stop_details` after a refusal.
+
 `response.finish_reason` holds the provider's reason. When a response stops early,
 for example at `max_tokens`, its tool requests may be incomplete and are left out.
 `response.usage` counts all input in `input_tokens`, and the cached part of it in

@@ -37,6 +37,18 @@ class ContextTest < Minitest::Test
     assert_equal messages, Nunki.truncate(messages, max_tokens: 200)
   end
 
+  def test_truncation_does_not_leave_a_provider_result_without_its_request
+    block = ->(extra) { text(nil).with(type: :provider, extra: extra) }
+    call = block.call({"type" => "server_tool_use", "id" => "s", "input" => {"q" => "b" * 200}})
+    result = block.call({"type" => "web_search_tool_result", "tool_use_id" => "s", "content" => []})
+    assistant = ->(*parts) { Nunki::Message.new(role: :assistant, content: parts) }
+    latest = nunki_message(:user, "latest")
+
+    assert_equal [latest], Nunki.truncate([assistant.call(call), assistant.call(result), latest], max_tokens: 50)
+    paired = [assistant.call(call, result), latest]
+    assert_equal paired, Nunki.truncate([nunki_message(:user, "a" * 400), *paired], max_tokens: 150)
+  end
+
   # The signature covers the messages before the block, so it is invalid once they are gone.
   def test_truncation_removes_thinking_that_followed_dropped_messages
     thinking = text("").with(type: :thinking, signature: "s")

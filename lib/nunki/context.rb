@@ -25,6 +25,7 @@ module Nunki
         estimate_string(value.role.to_s) + estimate_tokens(value.content)
       when Part
         return IMAGE_TOKENS if value.type.to_s == "image"
+        return estimate_string(JSON.generate(value.extra)) if value.type.to_s == "provider"
         estimate_string([value.type, value.text, value.tool_name, value.tool_input, value.tool_use_id, value.signature].compact.join)
       when Array
         value.sum { |item| estimate_tokens(item) }
@@ -41,7 +42,7 @@ module Nunki
       sizes = messages.map { |message| estimate_tokens(message) }
       total = sizes.sum
       first = 0
-      while first < messages.length - 1 && (total > max_tokens || (first.positive? && tool_result?(messages[first])))
+      while first < messages.length - 1 && (total > max_tokens || (first.positive? && orphan_result?(messages[first])))
         total -= sizes[first]
         first += 1
       end
@@ -60,8 +61,11 @@ module Nunki
     end
 
     # Providers reject a tool result whose tool request was dropped before it.
-    def tool_result?(message)
-      message.content.any? { |part| part.type.to_s == "tool_result" }
+    def orphan_result?(message)
+      own = message.content.filter_map { |part| part.extra["id"] }
+      message.content.any? do |part|
+        part.type.to_s == "tool_result" || (part.extra["tool_use_id"] && !own.include?(part.extra["tool_use_id"]))
+      end
     end
 
     def validate_messages(messages)
@@ -77,6 +81,7 @@ module Nunki
     end
 
     def validate_part(part)
+      Protocol.json(Protocol.object(part.extra, "extra fields"))
       case part.type.to_s.to_sym
       when :text
         Protocol.string(part.text, "text part")
@@ -95,6 +100,8 @@ module Nunki
       when :image
         raise ProtocolError, "unsupported image type: #{part.media_type}" unless IMAGE_TYPES.key?(part.media_type)
         Protocol.string(part.text, "image", empty: false, max: nil)
+      when :provider
+        Protocol.string(part.extra["type"], "provider part type", empty: false)
       else
         raise ProtocolError, "unsupported part type: #{part.type}"
       end

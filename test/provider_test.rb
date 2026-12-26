@@ -275,6 +275,61 @@ class ProviderTest < Minitest::Test
     end
   end
 
+  SEARCH = [
+    {"type" => "compaction", "content" => "So far"},
+    {"type" => "server_tool_use", "id" => "s1", "name" => "web_search", "input" => {"query" => "ruby"}},
+    {"type" => "web_search_tool_result", "tool_use_id" => "s1", "content" => [{"type" => "web_search_result", "encrypted_content" => "x=="}]},
+    {"type" => "text", "text" => "Ruby 4", "citations" => [{"encrypted_index" => "1"}, {"encrypted_index" => "2"}]},
+    {"type" => "tool_use", "id" => "1", "name" => "weather", "input" => {"city" => "Paris"}, "caller" => {"type" => "direct"}},
+    {"type" => "server_tool_use", "id" => "s2", "name" => "web_search", "input" => {}}
+  ].freeze
+
+  def test_anthropic_blocks_of_other_types_return_unchanged
+    start = ->(index, block) { {type: "content_block_start", index: index, content_block: block} }
+    delta = ->(index, type, fields) { {type: "content_block_delta", index: index, delta: {type: type, **fields}} }
+    streamed = ->(reason) { sse(
+      {type: "message_start", message: {id: "m", content: [], stop_reason: nil, usage: {input_tokens: 1}}},
+      start.(0, {type: "compaction", content: nil}), delta.(0, "compaction_delta", content: "So far"),
+      start.(1, SEARCH[1].merge("input" => {})), delta.(1, "input_json_delta", partial_json: '{"query":'),
+      delta.(1, "input_json_delta", partial_json: '"ruby"}'),
+      start.(2, SEARCH[2]),
+      start.(3, {type: "text", text: "", citations: nil}), delta.(3, "text_delta", text: "Ruby 4"),
+      *SEARCH[3]["citations"].map { |citation| delta.(3, "citations_delta", citation: citation) },
+      start.(4, SEARCH[4].merge("input" => {})), delta.(4, "input_json_delta", partial_json: '{"city":"Paris"}'),
+      start.(5, SEARCH[5]), delta.(5, "input_json_delta", partial_json: reason == "max_tokens" ? '{"qu' : ""),
+      *6.times.map { |index| {type: "content_block_stop", index: index} },
+      {type: "message_delta", delta: {stop_reason: reason, container: {id: "c"}}, usage: {output_tokens: 2}}, {type: "message_stop"}
+    ) }
+    plain = ->(reason) { JSON.generate(type: "message", id: "m", content: SEARCH, stop_reason: reason, container: {id: "c"}, usage: {input_tokens: 1, output_tokens: 2}) }
+
+    {streamed => "text/event-stream", plain => "application/json"}.each do |body, type|
+      {"tool_use" => SEARCH, "max_tokens" => SEARCH[0..3]}.each do |reason, blocks|
+        seen = []
+        message = nil
+        complete_with(body.call(reason), kind: :anthropic, type: type, stream: ->(part) { seen << part.type }) do |response, _|
+          message = response.message
+          assert_equal({"id" => "m", "container" => {"id" => "c"}, "usage" => {"input_tokens" => 1, "output_tokens" => 2}}, response.details)
+        end
+        assert_equal reason == "tool_use" ? %i[text tool_use] : %i[text], seen
+        complete_with(sse(type: "message_stop"), kind: :anthropic, messages: [message]) do |_, request|
+          assert_equal blocks, request["messages"][0]["content"]
+        end
+        complete_with(sse("[DONE]"), messages: [message]) { |_, request| assert_equal "Ruby 4", request["messages"][0]["content"] }
+      end
+    end
+  end
+
+  def test_tool_options
+    strict = weather_tool.with(options: {"strict" => true})
+    search = Nunki::Tool.new(name: "web_search", description: nil, input_schema: nil, options: {type: "web_search_20260318", max_uses: 5})
+    complete_with(sse(type: "message_stop"), kind: :anthropic, tools: [strict, search]) do |_, request|
+      assert_equal [true, "weather"], request["tools"][0].values_at("strict", "name")
+      assert_equal({"type" => "web_search_20260318", "max_uses" => 5, "name" => "web_search"}, request["tools"][1])
+    end
+    complete_with(sse("[DONE]"), tools: [strict]) { |_, request| assert_equal true, request["tools"][0]["function"]["strict"] }
+    assert_raises(Nunki::ProtocolError) { complete_with(sse("[DONE]"), tools: [strict.with(input_schema: nil)]) }
+  end
+
   def test_usage_includes_cached_input
     start = {type: "message_start", message: {usage: {input_tokens: 3, cache_read_input_tokens: 100, cache_creation_input_tokens: 20, output_tokens: 1}}}
     finish = {type: "message_delta", delta: {stop_reason: "end_turn"}, usage: {output_tokens: 7, cache_read_input_tokens: nil}}

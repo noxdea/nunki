@@ -8,6 +8,10 @@
   complete, or raised `ProtocolError` and lost the text
 - Count cached input in `Usage#input_tokens` for Anthropic, and add `Usage#cache_read_tokens` and `#cache_write_tokens`
 - Add `Nunki.image` and `:image` parts, and `Part#error` for failed tools
+- Keep the Anthropic blocks that Nunki does not read, such as web searches with their results, compaction summaries,
+  and citations, and send them back unchanged. They were dropped, so the next request lost the search or was rejected
+- Add `Tool#options` for fields such as `strict`, and for tools that Anthropic runs or defines
+- Add `Response#details` with the other fields of an Anthropic response, such as `container` and `stop_details`
 
 ## 0.1.1 - 2026-12-24
 

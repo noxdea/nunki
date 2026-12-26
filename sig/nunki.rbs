@@ -38,17 +38,19 @@ module Nunki
     attr_reader signature: String?
     attr_reader error: bool
     attr_reader media_type: String?
-    def self.new: (String | Symbol, String?, String?, object?, String?, ?String?, ?bool, ?String?) -> Part
-                | (type: String | Symbol, text: String?, tool_name: String?, tool_input: object?, tool_use_id: String?, ?signature: String?, ?error: bool, ?media_type: String?) -> Part
-    def with: (?type: String | Symbol, ?text: String?, ?tool_name: String?, ?tool_input: object?, ?tool_use_id: String?, ?signature: String?, ?error: bool, ?media_type: String?) -> Part
+    attr_reader extra: object
+    def self.new: (String | Symbol, String?, String?, object?, String?, ?String?, ?bool, ?String?, ?object) -> Part
+                | (type: String | Symbol, text: String?, tool_name: String?, tool_input: object?, tool_use_id: String?, ?signature: String?, ?error: bool, ?media_type: String?, ?extra: object) -> Part
+    def with: (?type: String | Symbol, ?text: String?, ?tool_name: String?, ?tool_input: object?, ?tool_use_id: String?, ?signature: String?, ?error: bool, ?media_type: String?, ?extra: object) -> Part
   end
   class Tool
     attr_reader name: String
-    attr_reader description: String
-    attr_reader input_schema: object
-    def self.new: (String, String, object) -> Tool
-                | (name: String, description: String, input_schema: object) -> Tool
-    def with: (?name: String, ?description: String, ?input_schema: object) -> Tool
+    attr_reader description: String?
+    attr_reader input_schema: object?
+    attr_reader options: object
+    def self.new: (String, String?, object?, ?object) -> Tool
+                | (name: String, description: String?, input_schema: object?, ?options: object) -> Tool
+    def with: (?name: String, ?description: String?, ?input_schema: object?, ?options: object) -> Tool
   end
   class Usage
     attr_reader input_tokens: Integer
@@ -63,9 +65,10 @@ module Nunki
     attr_reader message: Message
     attr_reader usage: Usage
     attr_reader finish_reason: String?
-    def self.new: (Message, Usage, String?) -> Response
-                | (message: Message, usage: Usage, finish_reason: String?) -> Response
-    def with: (?message: Message, ?usage: Usage, ?finish_reason: String?) -> Response
+    attr_reader details: object
+    def self.new: (Message, Usage, String?, ?object) -> Response
+                | (message: Message, usage: Usage, finish_reason: String?, ?details: object) -> Response
+    def with: (?message: Message, ?usage: Usage, ?finish_reason: String?, ?details: object) -> Response
   end
 
   def self.image: (String bytes) -> Part

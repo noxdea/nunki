@@ -140,7 +140,8 @@ module Nunki
       end
 
       def encode_tool(tool)
-        {type: "function", function: {name: tool.name, description: tool.description, parameters: tool.input_schema}}
+        function = {name: tool.name, description: tool.description, parameters: tool.input_schema}.compact
+        {type: "function", function: tool.options.transform_keys(&:to_sym).merge(function)}
       end
 
       def parse_tool_input(json)
