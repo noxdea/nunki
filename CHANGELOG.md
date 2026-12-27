@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.1.2 - 2026-12-28
 
 - Drop thinking when a history is truncated. Current Anthropic models answer 400 to thinking whose earlier messages
   are gone, so every request failed once a conversation passed `context_limit`
