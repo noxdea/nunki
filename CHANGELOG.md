@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Start an MCP server whose command has no arguments without a shell. A path with a space failed, and shell syntax ran
+
 ## 0.1.2 - 2026-12-28
 
 - Drop thinking when a history is truncated. Current Anthropic models answer 400 to thinking whose earlier messages

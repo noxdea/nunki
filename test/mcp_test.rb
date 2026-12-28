@@ -126,6 +126,14 @@ class MCPTest < Minitest::Test
     client&.close
   end
 
+  def test_stdio_command_without_arguments_is_no_shell_command
+    transport = Nunki::MCP::Transports::Stdio.new(command: ["#{RbConfig.ruby} -v"])
+    error = assert_raises(Nunki::Error) { transport.notify("jsonrpc" => "2.0", "method" => "ping") }
+    assert_match(/failed to start/, error.message)
+  ensure
+    transport&.close
+  end
+
   def test_stdio_cleanup_falls_back_when_term_is_unsupported
     transport = Nunki::MCP::Transports::Stdio.new(command: [RbConfig.ruby, "-e", "exit"])
     waiter = Object.new

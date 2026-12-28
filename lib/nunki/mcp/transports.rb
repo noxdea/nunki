@@ -67,7 +67,8 @@ module Nunki
           raise Error, "MCP transport is closed" if @closed
           return if @waiter
 
-          @stdin, @stdout, @stderr, @waiter = Open3.popen3(@env, *@command)
+          # Ruby hands a single string to a shell, but not a pair of the path and the name.
+          @stdin, @stdout, @stderr, @waiter = Open3.popen3(@env, [@command.first, @command.first], *@command.drop(1))
           @stdin.binmode
           @stdout.binmode
           @stderr_thread = Thread.new do
