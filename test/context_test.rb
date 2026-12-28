@@ -8,6 +8,10 @@ class ContextTest < Minitest::Test
 
     assert_operator Nunki.estimate_tokens(messages), :>, 10
     assert_equal [messages.last], Nunki.truncate(messages, max_tokens: 4)
+    assert_equal messages, Nunki.truncate(messages, max_tokens: Nunki.estimate_tokens(messages))
+    assert_raises(Nunki::ProtocolError) { Nunki.truncate(messages, max_tokens: 1) }
+    assert_raises(Nunki::ProtocolError) { Nunki.truncate(messages, max_tokens: 0) }
+    assert_equal [1, 1, 2, 2, 10], [0, 4, 5, 8, 40].map { |length| Nunki.estimate_tokens("a" * length) }
   end
 
   def test_rejects_an_invalid_part
@@ -21,6 +25,16 @@ class ContextTest < Minitest::Test
   def test_value_construction_is_consistent_on_supported_rubies
     assert_raises(ArgumentError) { Nunki::Part.new(type: :text, text: "missing fields") }
     assert_raises(ArgumentError) { text("ok").with(unknown: true) }
+    assert_raises(ArgumentError) { Nunki::Message.new(role: :user, content: [], unknown: true) }
+    assert_raises(ArgumentError) { Nunki::Message.new(:user) }
+
+    part = Nunki::Part.new(:text, "ok", nil, nil, nil)
+    assert_equal text("ok"), part
+    assert_equal [nil, false, nil, {}], [part.signature, part.error, part.media_type, part.extra]
+    assert_equal text("changed"), part.with(text: "changed")
+    assert_equal part, part.with
+    assert_predicate part, :frozen?
+    refute_respond_to part, :text=
   end
 
   def test_truncation_does_not_leave_a_result_without_its_request

@@ -84,7 +84,25 @@ class ProviderTest < Minitest::Test
     end
 
     provider = Nunki::Provider.build(:local, endpoint: "https://example.test", model: "model", context_limit: 10)
-    assert_raises(Nunki::ProtocolError) { provider.complete([nunki_message(:user, "hello")], max_tokens: 10) }
+    assert_match(/exceed max_tokens/, assert_raises(Nunki::ProtocolError) { provider.complete([nunki_message(:user, "hello")], max_tokens: 10) }.message)
+  end
+
+  def test_context_limit_drops_old_messages
+    latest = nunki_message(:user, "hi")
+    complete_with(sse("[DONE]"), messages: [nunki_message(:user, "a" * 400), latest], context_limit: 60, max_tokens: 50) do |_, request|
+      assert_equal ["hi"], request["messages"].map { |message| message["content"] }
+    end
+  end
+
+  def test_requests_ask_for_a_stream_and_carry_the_system_prompt
+    {"openai-compatible" => sse("[DONE]"), openai: sse("", "[DONE]"), anthropic: sse("", type: "message_stop")}.each do |kind, body|
+      complete_with(body, kind: kind, system: "Be brief") do |_, request|
+        assert_equal [true, "model"], request.values_at("stream", "model")
+        texts = request["messages"].map { |message| message["content"] }
+        assert_equal ["Be brief", "hi"], kind == :anthropic ? [request["system"], texts[0][0]["text"]] : texts
+      end
+      complete_with(body, kind: kind) { |_, request| assert_equal [false, 1], [request.key?("system"), request["messages"].length] }
+    end
   end
 
   def test_cancel_interrupts_an_active_stream
@@ -142,6 +160,8 @@ class ProviderTest < Minitest::Test
   def test_openai_reports_stream_errors
     error = assert_raises(Nunki::Error) { complete_with(sse({error: {message: "overloaded"}}, "[DONE]")) }
     assert_equal "overloaded", error.message
+    error = assert_raises(Nunki::Error) { complete_with(sse(type: "error", error: {type: "overloaded_error", message: "busy"}), kind: :anthropic) }
+    assert_equal "busy", error.message
   end
 
   def test_openai_asks_for_usage_and_accepts_empty_tool_arguments
@@ -162,6 +182,23 @@ class ProviderTest < Minitest::Test
     complete_with(body, kind: :anthropic) do |response, _|
       assert_equal [25, 7], [response.usage.input_tokens, response.usage.output_tokens]
     end
+  end
+
+  def test_anthropic_adds_only_the_deltas_that_fit_their_block
+    body = sse(
+      {type: "content_block_start", index: 0, content_block: {type: "text", text: "a"}},
+      {type: "content_block_delta", index: 0, delta: {type: "text_delta", text: "b"}},
+      {type: "content_block_delta", index: 9, delta: {type: "text_delta", text: "lost"}},
+      {type: "content_block_start", index: 1, content_block: {type: "compaction", content: "c"}},
+      {type: "content_block_delta", index: 1, delta: {type: "text_delta", text: "lost"}},
+      {type: "content_block_stop", index: 0}, {type: "content_block_stop", index: 1}, {type: "message_stop"}
+    )
+    seen = []
+    complete_with(body, kind: :anthropic, stream: ->(part) { seen << part.text }) do |response, _|
+      assert_equal ["ab", nil], response.message.content.map(&:text)
+      assert_equal [{}, {"type" => "compaction", "content" => "c"}], response.message.content.map(&:extra)
+    end
+    assert_equal %w[a b], seen
   end
 
   def test_anthropic_thinking_returns_with_the_tool_result
@@ -212,6 +249,7 @@ class ProviderTest < Minitest::Test
       streamed = []
       complete_with(JSON.generate(body), kind: kind, type: "application/json", stream: ->(part) { streamed << part.text }) do |response, _|
         assert_equal ["ok"], response.message.content.select { |part| part.type == :text }.map(&:text)
+        assert_equal({openai: "stop", anthropic: "end_turn"}[kind], response.finish_reason)
       end
       assert_equal ["ok"], streamed
     end
@@ -365,6 +403,10 @@ class ProviderTest < Minitest::Test
     complete_with(sse({choices: [], usage: usage}, "[DONE]")) do |response, _|
       assert_equal Nunki::Usage.new(input_tokens: 123, output_tokens: 7, cache_read_tokens: 100), response.usage
     end
+    plain = JSON.generate(choices: [{message: {content: "ok"}}], usage: {prompt_tokens: 5, completion_tokens: 2})
+    complete_with(plain, type: "application/json") do |response, _|
+      assert_equal [Nunki::Usage.new(input_tokens: 5, output_tokens: 2), nil], [response.usage, response.finish_reason]
+    end
   end
 
   def test_sends_images_and_tool_errors
@@ -392,9 +434,9 @@ class ProviderTest < Minitest::Test
 
   private
 
-  def complete_with(body, kind: :openai, type: "text/event-stream", messages: [nunki_message(:user, "hi")], stream: nil, max_request_bytes: 1_048_576, **options)
+  def complete_with(body, kind: :openai, type: "text/event-stream", messages: [nunki_message(:user, "hi")], stream: nil, max_request_bytes: 1_048_576, context_limit: nil, **options)
     with_server(->(_) { ["200 OK", {"Content-Type" => type}, body] }) do |server|
-      provider = Nunki::Provider.build(kind, endpoint: server.url, model: "model", max_request_bytes: max_request_bytes)
+      provider = Nunki::Provider.build(kind, endpoint: server.url, model: "model", max_request_bytes: max_request_bytes, context_limit: context_limit)
       response = provider.complete(messages, **options, &stream)
       yield response, JSON.parse(server.requests.pop[:body]) if block_given?
     end

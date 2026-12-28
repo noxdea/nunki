@@ -19,6 +19,10 @@ class SSETest < Minitest::Test
     parser = Nunki::SSE::Parser.new(max_event_bytes: 4)
 
     assert_raises(Nunki::ProtocolError) { parser.feed("data: too large") }
+    assert_empty Nunki::SSE::Parser.new(max_event_bytes: 4).feed("data")
+    parser = Nunki::SSE::Parser.new(max_event_bytes: 15)
+    parser.feed("data: 123456\ndata: 789")
+    assert_raises(Nunki::ProtocolError) { parser.feed("0") }
   end
 
   def test_split_points_and_line_endings_do_not_change_events
@@ -31,5 +35,30 @@ class SSETest < Minitest::Test
       assert_equal expected, events.map { |event| [event.event, event.data] }
       assert(events.all? { |event| event.data.encoding == Encoding::UTF_8 })
     end
+  end
+
+  def test_keeps_fields_within_their_event
+    parser = Nunki::SSE::Parser.new
+    events = parser.feed("event: a\nid: 1\nretry: 2\ndata: x\n\ndata: y\n\n")
+
+    assert_equal [["a", "x", "1", 2], [nil, "y", nil, nil]], events.map(&:to_h).map { |event| event.values_at(:event, :data, :id, :retry) }
+    assert_empty parser.feed(": ping\n\n\n")
+    assert_equal ["a"], parser.feed("data: a\n\uFEFFdata: b\n\n").map(&:data)
+  end
+
+  def test_an_empty_chunk_does_not_split_a_line_ending
+    parser = Nunki::SSE::Parser.new
+    assert_equal ["a\nb"], ["data: a\r", "", "\ndata: b\n\n"].flat_map { |chunk| parser.feed(chunk) }.map(&:data)
+  end
+
+  def test_finish_returns_the_event_that_no_blank_line_ended
+    ["data: a", "data: a\n"].each do |source|
+      parser = Nunki::SSE::Parser.new
+      assert_empty parser.feed(source)
+      assert_equal ["a"], parser.finish.map(&:data)
+      assert_empty parser.finish
+      assert_equal ["b"], parser.feed("data: b\n\n").map(&:data)
+    end
+    assert_empty Nunki::SSE::Parser.new.finish
   end
 end

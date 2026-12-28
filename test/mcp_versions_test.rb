@@ -31,7 +31,10 @@ class MCPVersionsTest < Minitest::Test
       decoded = expected.keys.to_h { |key| [key, headers[key]&.sub(/\A=\?base64\?(.*)\?=\z/m) { Regexp.last_match(1).unpack1("m0").force_encoding("UTF-8") }] }
       next error.(-32_020, "Header mismatch: #{decoded} is not #{expected}") unless decoded == expected
 
-      result = {resultType: "complete"}.merge(results.fetch(message["method"]) do
+      custom = results[message["method"]]
+      custom = custom.call(message) if custom.respond_to?(:call)
+      next custom if custom.is_a?(Array)
+      result = {resultType: "complete"}.merge(custom || begin
         case message["method"]
         when "server/discover" then {supportedVersions: supported, capabilities: {tools: {}, resources: {}}, _meta: {"#{META}serverInfo": {name: "modern", version: "1"}}}
         when "tools/list" then {tools: tools}
@@ -76,6 +79,39 @@ class MCPVersionsTest < Minitest::Test
     end
   end
 
+  def test_http_client_remembers_the_header_rules_of_every_page
+    pages = {nil => {tools: [{name: "sql", inputSchema: SCHEMA}], nextCursor: "2"}, "2" => {tools: [{name: "plain", inputSchema: {type: "object", properties: {a: true}}}]}}
+    results = {"tools/list" => ->(message) { pages.fetch(message["params"]["cursor"]) }, "prompts/get" => {messages: []}}
+    stateless_server(results: results) do |client, server|
+      client.start
+      assert_equal %w[sql plain], client.tools.map { |tool| tool["name"] }
+      assert_equal "ok", client.call_tool("sql", {"region" => "eu"}).dig("content", 0, "text")
+      assert_equal 5, server.requests.size
+
+      server.requests.clear
+      client.get_prompt("sql", {"region" => "eu"})
+      refute server.requests.pop[:headers].key?("mcp-param-region")
+    end
+  end
+
+  def test_http_client_reports_errors_that_are_not_json_rpc
+    ['{"error":"no"}', '{"jsonrpc":"2.0"}', "no", ""].each do |body|
+      stateless_server(results: {"resources/read" => ["400 Bad Request", {}, body]}) do |client, _|
+        client.start
+        assert_equal 400, assert_raises(Nunki::HTTPError, body) { client.read_resource("a") }.status
+      end
+    end
+  end
+
+  def test_http_client_refuses_descriptors_that_are_not_tools
+    [[1], [{name: "a"}]].each do |tools|
+      stateless_server(tools: tools) do |client, _|
+        client.start
+        assert_raises(Nunki::ProtocolError) { client.tools }
+      end
+    end
+  end
+
   def test_http_client_leaves_out_tools_with_invalid_header_rules
     invalid = [
       {a: {type: "number", "x-mcp-header": "A"}}, {a: {type: "string", "x-mcp-header": "A b"}}, {a: {type: "string", "x-mcp-header": 1}},
@@ -100,7 +136,11 @@ class MCPVersionsTest < Minitest::Test
 
   def test_unknown_versions_and_result_types_are_errors
     stateless_server(supported: ["2030-01-01"]) do |client, _|
-      assert_equal(-32_022, assert_raises(Nunki::MCP::RemoteError) { client.start }.code)
+      error = assert_raises(Nunki::MCP::RemoteError) { client.start }
+      assert_equal [-32_022, {"supported" => ["2030-01-01"]}], [error.code, error.data]
+    end
+    stateless_server(results: {"server/discover" => {supportedVersions: ["2030-01-01"], capabilities: {}}}) do |client, _|
+      assert_includes assert_raises(Nunki::ProtocolError) { client.start }.message, "2030-01-01"
     end
     stateless_server(results: {"tools/call" => {resultType: "input_required", inputRequests: {}}}) do |client, _|
       client.start
@@ -118,6 +158,21 @@ class MCPVersionsTest < Minitest::Test
     with_server(->(request) { [request[:body].include?("discover") ? "404 Not Found" : "400 Bad Request", {}, "no"] }) do |server|
       client = Nunki::MCP::Client.http(url: server.url, timeout: 2)
       assert_equal 400, assert_raises(Nunki::HTTPError) { client.start }.status
+    end
+  end
+
+  def test_refused_initialize_leads_to_a_server_without_sessions
+    {400 => true, 404 => true, 405 => true, 403 => false, 406 => false}.each do |status, found|
+      handler = lambda do |request|
+        message = JSON.parse(request[:body])
+        next ["#{status} Refused", {}, "no"] if message["method"] == "initialize"
+        ["200 OK", {}, JSON.generate(jsonrpc: "2.0", id: message["id"], result: {supportedVersions: [STATELESS], capabilities: {}})]
+      end
+      with_server(handler) do |server|
+        client = Nunki::MCP::Client.http(url: server.url, timeout: 2)
+        found ? client.start : assert_equal(status, assert_raises(Nunki::HTTPError) { client.start }.status)
+        assert_equal found, client.protocol_version == STATELESS
+      end
     end
   end
 
