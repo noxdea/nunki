@@ -172,7 +172,9 @@ class HTTPTest < Minitest::Test
     [[{}, {timeout: 0.2}], [{read_timeout: 0.2}, {}]].each do |options, request|
       with_silent_server do |server|
         client = Nunki::HTTP::Client.new(endpoint: server.url, retries: 0, **options)
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         assert_raises(Nunki::Timeout) { client.post_json({}, **request) }
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 10
       end
     end
   end

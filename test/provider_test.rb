@@ -201,6 +201,22 @@ class ProviderTest < Minitest::Test
     assert_equal %w[a b], seen
   end
 
+  def test_events_of_another_shape_are_refused
+    calls = ->(*values) { {choices: [{delta: {tool_calls: values}}]} }
+    start = ->(block) { {type: "content_block_start", index: 0, content_block: block} }
+    {
+      openai: [{choices: [1]}, calls.call(1), calls.call({id: "1"}), calls.call({index: "0"}), calls.call({index: -1})],
+      anthropic: [start.call(1), start.call({type: "text", text: 1}), start.call({type: "thinking", signature: 1}), {type: "content_block_start", content_block: {type: "text"}}]
+    }.each do |kind, events|
+      events.each { |event| assert_raises(Nunki::ProtocolError, event.inspect) { complete_with(sse(event), kind: kind) } }
+    end
+
+    deltas = {thinking_delta: {thinking: "a"}, signature_delta: {signature: "s"}}
+    body = sse(start.call({type: "thinking"}), *deltas.map { |type, fields| {type: "content_block_delta", index: 0, delta: {type: type, **fields}} },
+      {type: "content_block_stop", index: 0}, {type: "message_stop"})
+    complete_with(body, kind: :anthropic) { |response, _| assert_equal [["a", "s"]], response.message.content.map { |part| [part.text, part.signature] } }
+  end
+
   def test_anthropic_thinking_returns_with_the_tool_result
     blocks = [
       {"type" => "thinking", "thinking" => "Look it up.", "signature" => "sig=="},

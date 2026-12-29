@@ -112,6 +112,7 @@ class MCPTest < Minitest::Test
 
     assert_raises(Nunki::Error) { client.start }
     assert transport.closed
+    assert_empty client.server_info
     assert_raises(Nunki::Error) { client.start }
     assert_equal 1, transport.requests
   end
@@ -368,7 +369,9 @@ class MCPTest < Minitest::Test
         ["200 OK", {}, JSON.generate(jsonrpc: "2.0", id: message["id"], result: mcp_result(message))]
       end
       with_server(handler) do |server|
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         assert_raises(Nunki::Timeout) { Nunki::MCP::Client.http(url: server.url, timeout: 0.3).start }
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 10
       ensure
         release << true
       end

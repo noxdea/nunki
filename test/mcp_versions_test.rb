@@ -116,14 +116,15 @@ class MCPVersionsTest < Minitest::Test
     invalid = [
       {a: {type: "number", "x-mcp-header": "A"}}, {a: {type: "string", "x-mcp-header": "A b"}}, {a: {type: "string", "x-mcp-header": 1}},
       {a: {type: "string", "x-mcp-header": "A"}, b: {type: "string", "x-mcp-header": "a"}},
-      {a: {type: "array", items: {type: "string", "x-mcp-header": "A"}}}
+      {a: {type: "array", items: {type: "string", "x-mcp-header": "A"}}},
+      {a: {type: "array", items: {type: "string", "x-mcp-header": "A"}}, b: {type: "array", items: {type: "array", items: {type: "string", "x-mcp-header": "B"}}}}
     ].map { |properties| {type: "object", properties: properties} }
     named = {type: "object", properties: {"x-mcp-header": {type: "string"}}}
     tools = [*invalid, SCHEMA, named].each_with_index.map { |schema, index| {name: "tool#{index}", inputSchema: schema} }
 
     stateless_server(tools: tools) do |client, _|
       client.start
-      assert_equal %w[tool5 tool6], client.tools.map { |tool| tool["name"] }
+      assert_equal %w[tool6 tool7], client.tools.map { |tool| tool["name"] }
     end
   end
 

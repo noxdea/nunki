@@ -71,7 +71,7 @@ class MCPClientTest < Minitest::Test
 
   def test_responses_that_break_the_protocol_are_refused
     [{"jsonrpc" => "1.0", "result" => {"content" => []}}, {"id" => 99, "result" => {"content" => []}}, {"content" => {}}, {},
-      {"error" => "no"}, {"error" => {"code" => "1", "message" => "no"}}, {"error" => {"code" => 1, "message" => ""}}, {"error" => {"code" => 1}}].each do |answer|
+      {"error" => "no"}, {"error" => 1}, {"error" => {"code" => "1", "message" => "no"}}, {"error" => {"code" => 1, "message" => ""}}, {"error" => {"code" => 1}}].each do |answer|
       client = started(Transport.new { |message| answer if message["method"] == "tools/call" })
       assert_raises(Nunki::ProtocolError, answer.inspect) { client.call_tool("a", {}) }
     end

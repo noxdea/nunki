@@ -104,6 +104,7 @@ class LimitsTest < Minitest::Test
       "a typed tool's description" => -> { complete(tools: [tool.with(description: 1, options: {type: "x"})]) },
       "a model" => -> { complete(model: nil) }, "a system prompt" => -> { complete(system: :brief) },
       "max_tokens" => -> { complete(max_tokens: 0) }, "a string of tokens" => -> { complete(max_tokens: "9") },
+      "messages to truncate" => -> { Nunki.truncate("hi", max_tokens: 9) }, "a string of tokens to keep" => -> { Nunki.truncate([ok], max_tokens: "9") },
       "context_limit" => -> { complete(context_limit: 0) }, "dispatch" => -> { complete(dispatch: nil) },
       "headers" => -> { http.call(headers: [["a", "b"]]) }, "a line break in a header name" => -> { http.call(headers: {"a\nb" => "c"}) },
       "a line break in a header" => -> { http.call(headers: {"a" => "b\r\nc: d"}) },
